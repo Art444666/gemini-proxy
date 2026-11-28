@@ -1,4 +1,4 @@
-﻿import base64
+import base64
 import os
 import json
 import httpx
@@ -588,7 +588,7 @@ async def chat_handler(request: Request):
         base = PROVIDER_BASE[name]
         gemini = PROVIDER_IS_GEMINI.get(name, False)
         url = f"{base}/chat/completions"
-        body["model"] = upstream_model if name == provider else translate_model(name, model)
+        body["model"] = upstream_model if name == provider else fallback_model(name, model)
         if body.get("stream") is True:
             result = await stream_chat(url, body, keys, gemini)
         else:
@@ -739,3 +739,9 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+F={}
+F["gemini"]=GEMINI_FALLBACK_MODELS[0]
+F["groq"]=GROQ_DEFAULT_MODEL
+def fallback_model(p,m):
+    return translate_model(p,m) if provider_can_serve(p,m) else F.get(p,m)
