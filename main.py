@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import os
 import json
 import httpx
@@ -10,7 +10,7 @@ GROQ_BASE = "https://api.groq.com/openai/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 TOKENHARBOR_BASE = (os.getenv("TOKENHARBOR_BASE_URL", "") or "https://tokenharbor.ai/v1").rstrip("/")
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"]
+GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-latest"]
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
@@ -573,6 +573,11 @@ async def chat_handler(request: Request):
     candidates = [provider] + [
         p for p in PROVIDER_ORDER
         if p != provider and p in PROVIDER_POOL and provider_can_serve(p, model)
+    ]
+    # Last resort: any other live provider, model id translated per provider.
+    candidates += [
+        p for p in PROVIDER_ORDER
+        if p != provider and p in PROVIDER_POOL and p not in candidates
     ]
     last_failure = None
     primary_failure = None
