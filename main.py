@@ -721,6 +721,15 @@ app.add_api_route("/v1/models", models_handler, methods=["GET"])
 app.add_api_route("/models", models_handler, methods=["GET"])
 
 
+# Anthropic Messages API compatibility layer (Claude Code / Anthropic SDKs)
+try:
+    import anthropic_compat
+
+    anthropic_compat.register(app, chat_handler)
+except Exception as _anthropic_exc:  # pragma: no cover - optional layer
+    print("[anthropic_compat] disabled:", _anthropic_exc)
+
+
 if __name__ == "__main__":
     import uvicorn
 

@@ -35,6 +35,28 @@ Point the Gemini CLI at the proxy:
 [Environment]::SetEnvironmentVariable("GOOGLE_GEMINI_BASE_URL", "https://<service>.onrender.com", "User")
 ```
 
+## Anthropic Messages API (Claude Code bridge)
+
+`anthropic_compat.py` exposes Anthropic-compatible endpoints backed by the same
+OpenAI-style gateway, so Anthropic clients can run on Gemini/Groq/TokenHarbor
+credits:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/messages` | Anthropic Messages API (text, images, tools, SSE streaming) |
+| `POST /v1/messages/count_tokens` | Rough token estimate for a Messages payload |
+
+Auth: `x-api-key` or `Authorization: Bearer <PROXY_AUTH_TOKEN>`.
+Model mapping: `claude*` ids are rewritten to `ANTHROPIC_DEFAULT_MODEL`
+(default `gemini-2.5-flash`); a JSON map can be supplied via
+`ANTHROPIC_MODEL_MAP` (e.g. `{"claude-sonnet-4-5":"gemini-2.5-pro"}`).
+
+```powershell
+$env:ANTHROPIC_BASE_URL="https://gemini-proxy-bssr.onrender.com"
+$env:ANTHROPIC_AUTH_TOKEN=$env:PROXY_AUTH_TOKEN
+claude -p "say hi"
+```
+
 ## Health
 
 `GET /healthz` -> `{"status":"ok","upstream":"..."}`
