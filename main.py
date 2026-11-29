@@ -6,11 +6,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-GROQ_BASE = "https://api.groq.com/openai/v1"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
-TOKENHARBOR_BASE = (os.getenv("TOKENHARBOR_BASE_URL", "") or "https://tokenharbor.ai/v1").rstrip("/")
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-latest"]
+GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or GEMINI_FALLBACK_MODELS[0]
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
@@ -48,45 +47,16 @@ class KeyPool:
         return self.keys[start:] + self.keys[:start]
 
 
-groq_pool = KeyPool("GROQ_API_KEYS")
-gemini_pool = KeyPool("GEMINI_API_KEYS")
-harbor_pool = KeyPool("TOKENHARBOR_API_KEYS", "TOKENHARBOR_API_KEY")
-
-PROVIDER_BASE = {
-    "groq": GROQ_BASE,
-    "gemini": GEMINI_BASE,
-    "tokenharbor": TOKENHARBOR_BASE,
-}
-PROVIDER_POOL = {
-    "groq": groq_pool,
-    "gemini": gemini_pool,
-    "tokenharbor": harbor_pool,
-}
-PROVIDER_IS_GEMINI = {"gemini": True}
-PROVIDER_ORDER = ("tokenharbor", "groq", "gemini")
-HARBOR_ALIASES = ("tokenharbor/", "harbor/", "th/")
-GROQ_MODEL_PREFIXES = (
-    "llama",
-    "whisper",
-    "mixtral",
-    "gemma",
-    "groq/",
-    "openai/gpt-oss",
-    "meta-llama/",
-    "distil-whisper/",
-    "playai-",
-)
+gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    groq_pool.refresh()
     gemini_pool.refresh()
-    harbor_pool.refresh()
     yield
 
 
-app = FastAPI(title="multi-provider-openai-gateway", lifespan=lifespan)
+app = FastAPI(title="gemini-openai-gateway", lifespan=lifespan)
 
 
 def auth_token(request: Request) -> str:
@@ -112,43 +82,27 @@ def guard(request: Request):
     return None
 
 
-def upstream_headers(key: str, gemini: bool, stream: bool = False):
-    headers = {
+def upstream_headers(key: str, stream: bool = False):
+    return {
         "Authorization": f"Bearer {key}",
+        "x-goog-api-key": key,
         "Content-Type": "application/json",
         "Accept": "text/event-stream" if stream else "application/json",
         "User-Agent": "openai-gateway/1.0",
     }
-    if gemini:
-        headers["x-goog-api-key"] = key
-    return headers
 
 
-def harbor_model_prefixes():
-    raw = os.getenv("TOKENHARBOR_MODEL_PREFIXES", "") or ""
-    for ch in (";", "\n", "\r", "\t", " "):
-        raw = raw.replace(ch, ",")
-    return [p.strip().lower() for p in raw.split(",") if p.strip()]
-
-
-def route_model(model: str):
-    """Return (provider, upstream_model) for a client-requested model id."""
+def gemini_model(model: str) -> str:
     name = model.strip()
     low = name.lower()
-    for alias in HARBOR_ALIASES:
-        if low.startswith(alias):
-            return "tokenharbor", name[len(alias):].strip() or name
+    for prefix in ("models/", "google/", "gemini/"):
+        if low.startswith(prefix) and not low.startswith("gemini-"):
+            name = name[len(prefix):].strip()
+            low = name.lower()
+            break
     if low.startswith("gemini"):
-        return "gemini", name
-    if low.startswith(GROQ_MODEL_PREFIXES):
-        return "groq", name
-    for prefix in harbor_model_prefixes():
-        if low.startswith(prefix):
-            return "tokenharbor", name
-    default_provider = (os.getenv("DEFAULT_PROVIDER", "") or "").strip().lower()
-    if default_provider in PROVIDER_POOL:
-        return default_provider, name
-    return "groq", name
+        return name
+    return GEMINI_DEFAULT_MODEL
 
 
 def is_upstream_failure(result) -> bool:
@@ -158,32 +112,7 @@ def is_upstream_failure(result) -> bool:
 
 
 def is_model_not_found(result) -> bool:
-    """True when the provider replied 404 / model_not_found."""
     return isinstance(result, JSONResponse) and result.status_code == 404
-
-
-def translate_model(provider: str, model: str) -> str:
-    """Upstream model id to use on `provider` for a client-requested id."""
-    routed, upstream = route_model(model)
-    if routed == provider:
-        return upstream
-    return model.strip()
-
-
-def provider_can_serve(provider: str, model: str) -> bool:
-    """True when `provider` plausibly serves this exact model id."""
-    low = model.strip().lower()
-    if provider == "gemini":
-        return low.startswith("gemini")
-    if provider == "groq":
-        return low.startswith(GROQ_MODEL_PREFIXES)
-    if provider == "tokenharbor":
-        if low.startswith(HARBOR_ALIASES):
-            return True
-        if low.startswith("gemini"):
-            return False
-        return low.startswith(tuple(harbor_model_prefixes()) or ("\0",))
-    return True
 
 
 def extract_error(text: str, status: int):
@@ -204,21 +133,18 @@ def extract_error(text: str, status: int):
 async def health():
     return {
         "status": "ok",
-        "groq_keys": len(groq_pool.keys),
         "gemini_keys": len(gemini_pool.keys),
-        "tokenharbor_keys": len(harbor_pool.keys),
-        "tokenharbor_base": TOKENHARBOR_BASE,
-        "default_provider": (os.getenv("DEFAULT_PROVIDER", "") or "").strip().lower() or None,
+        "default_model": GEMINI_DEFAULT_MODEL,
     }
 
 
-async def json_chat(url: str, body: dict, keys, gemini: bool):
+async def json_chat(url: str, body: dict, keys):
     last_status = 502
     last_message = "no keys available"
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for key in keys:
             try:
-                resp = await client.post(url, json=body, headers=upstream_headers(key, gemini))
+                resp = await client.post(url, json=body, headers=upstream_headers(key))
             except httpx.HTTPError as exc:
                 last_status = 502
                 last_message = f"upstream connection failed: {exc.__class__.__name__}"
@@ -233,14 +159,14 @@ async def json_chat(url: str, body: dict, keys, gemini: bool):
     return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
 
-async def stream_chat(url: str, body: dict, keys, gemini: bool):
+async def stream_chat(url: str, body: dict, keys):
     client = httpx.AsyncClient(timeout=TIMEOUT)
     upstream = None
     last_status = 502
     last_message = "no keys available"
     for key in keys:
         try:
-            request = client.build_request("POST", url, json=body, headers=upstream_headers(key, gemini, True))
+            request = client.build_request("POST", url, json=body, headers=upstream_headers(key, True))
             resp = await client.send(request, stream=True)
         except httpx.HTTPError as exc:
             last_status = 502
@@ -297,6 +223,7 @@ async def stream_chat(url: str, body: dict, keys, gemini: bool):
             "X-Accel-Buffering": "no",
         },
     )
+
 
 MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
 MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
@@ -383,7 +310,6 @@ def _part_name(part):
 
 
 def normalize_multimodal(body):
-    """Coerce OpenAI/Responses style multimodal parts into parts upstream can digest."""
     messages = body.get("messages")
     if not isinstance(messages, list):
         return body
@@ -508,7 +434,6 @@ async def multipart_body(request: Request):
 
 
 async def read_chat_body(request: Request):
-    """Read a chat body (JSON or multipart with files), enforce a size cap, never raise."""
     try:
         raw = await request.body()
     except Exception as exc:
@@ -557,6 +482,7 @@ async def read_chat_body(request: Request):
         pass
     return body, None
 
+
 async def chat_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
@@ -565,75 +491,29 @@ async def chat_handler(request: Request):
     if failure is not None:
         return failure
     model = str(body.get("model") or "")
-    if not model:
-        return error_response("Missing required parameter: 'model'.", 400, "invalid_request_error", "missing_model", "model")
-    provider, upstream_model = route_model(model)
-
-    # Fallback only to providers that actually serve this model id.
-    candidates = [provider] + [
-        p for p in PROVIDER_ORDER
-        if p != provider and p in PROVIDER_POOL and provider_can_serve(p, model)
-    ]
-    # Last resort: any other live provider, model id translated per provider.
-    candidates += [
-        p for p in PROVIDER_ORDER
-        if p != provider and p in PROVIDER_POOL and p not in candidates
-    ]
+    primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
+    candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
+    url = f"{GEMINI_BASE}/chat/completions"
+    stream = body.get("stream") is True
+    first_failure = None
     last_failure = None
-    primary_failure = None
-    for name in candidates:
-        keys = PROVIDER_POOL[name].order()
+    for candidate in candidates:
+        keys = gemini_pool.order()
         if not keys:
-            continue
-        base = PROVIDER_BASE[name]
-        gemini = PROVIDER_IS_GEMINI.get(name, False)
-        url = f"{base}/chat/completions"
-        body["model"] = upstream_model if name == provider else fallback_model(name, model)
-        if body.get("stream") is True:
-            result = await stream_chat(url, body, keys, gemini)
+            return error_response("No Gemini API keys configured (GEMINI_API_KEYS).", 503, "api_error", "no_keys")
+        body["model"] = candidate
+        if stream:
+            result = await stream_chat(url, body, keys)
         else:
-            result = await json_chat(url, body, keys, gemini)
-        if not is_upstream_failure(result):
+            result = await json_chat(url, body, keys)
+        if not is_upstream_failure(result) and not is_model_not_found(result):
             return result
-        if name != provider and is_model_not_found(result):
-            continue
-        if name == provider:
-            primary_failure = result
+        if first_failure is None:
+            first_failure = result
         last_failure = result
-
-    if primary_failure is not None and (
-        last_failure is None or is_model_not_found(last_failure)
-    ):
-        return primary_failure
-    if last_failure is not None:
-        return last_failure
-    return error_response(f"No API keys configured for provider '{provider}'.", 503, "api_error", "no_keys")
-
-
-async def fetch_groq_models(client: httpx.AsyncClient):
-    models = []
-    for key in groq_pool.order():
-        try:
-            resp = await client.get(f"{GROQ_BASE}/models", headers=upstream_headers(key, False))
-        except httpx.HTTPError:
-            continue
-        if resp.status_code in RETRY_STATUS:
-            continue
-        if resp.status_code != 200:
-            break
-        try:
-            payload = resp.json()
-        except Exception:
-            break
-        items = payload.get("data") if isinstance(payload, dict) else payload
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            model_id = str(item.get("id") or "").strip()
-            if model_id:
-                models.append({"id": model_id, "created": item.get("created") or 0, "owned_by": item.get("owned_by") or "groq"})
-        break
-    return models
+    if first_failure is not None and is_model_not_found(last_failure):
+        return first_failure
+    return last_failure or error_response("No upstream response.", 502, "api_error", "upstream_error")
 
 
 async def fetch_gemini_models(client: httpx.AsyncClient):
@@ -673,45 +553,14 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     return models
 
 
-async def fetch_tokenharbor_models(client: httpx.AsyncClient):
-    models = []
-    for key in harbor_pool.order():
-        try:
-            resp = await client.get(f"{TOKENHARBOR_BASE}/models", headers=upstream_headers(key, False))
-        except httpx.HTTPError:
-            continue
-        if resp.status_code in RETRY_STATUS or resp.status_code != 200:
-            continue
-        try:
-            payload = resp.json()
-        except Exception:
-            continue
-        items = payload.get("data") if isinstance(payload, dict) else payload
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            model_id = str(item.get("id") or "").strip()
-            if model_id:
-                models.append({"id": model_id, "created": item.get("created") or 0, "owned_by": item.get("owned_by") or "tokenharbor"})
-        if models:
-            break
-    return models
-
-
 async def models_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        gathered = await fetch_gemini_models(client) if gemini_pool.keys else []
     data = []
     seen = set()
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        gathered = []
-        if groq_pool.keys:
-            gathered.extend(await fetch_groq_models(client))
-        if gemini_pool.keys:
-            gathered.extend(await fetch_gemini_models(client))
-        if harbor_pool.keys:
-            gathered.extend(await fetch_tokenharbor_models(client))
     for item in gathered:
         if item["id"] in seen:
             continue
@@ -726,12 +575,11 @@ app.add_api_route("/v1/models", models_handler, methods=["GET"])
 app.add_api_route("/models", models_handler, methods=["GET"])
 
 
-# Anthropic Messages API compatibility layer (Claude Code / Anthropic SDKs)
 try:
     import anthropic_compat
 
     anthropic_compat.register(app, chat_handler)
-except Exception as _anthropic_exc:  # pragma: no cover - optional layer
+except Exception as _anthropic_exc:
     print("[anthropic_compat] disabled:", _anthropic_exc)
 
 
@@ -739,9 +587,3 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
-GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
-F={}
-F["gemini"]=GEMINI_FALLBACK_MODELS[0]
-F["groq"]=GROQ_DEFAULT_MODEL
-def fallback_model(p,m):
-    return translate_model(p,m) if provider_can_serve(p,m) else F.get(p,m)
