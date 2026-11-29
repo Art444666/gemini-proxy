@@ -8,8 +8,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-latest"]
-GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or GEMINI_FALLBACK_MODELS[0]
+GEMINI_FALLBACK_MODELS = [m.strip() for m in (os.getenv("GEMINI_FALLBACK_MODELS", "") or "").replace(";", ",").split(",") if m.strip()]
+GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or "gemini-3.5-flash"
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
@@ -549,7 +549,7 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
         if models:
             break
     if not models:
-        models = [{"id": m, "created": 0, "owned_by": "google"} for m in GEMINI_FALLBACK_MODELS]
+        models = [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
     return models
 
 
