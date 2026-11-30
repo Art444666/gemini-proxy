@@ -14,6 +14,12 @@ TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
 
+def is_bad_key(status: int, text: str) -> bool:
+    if status in RETRY_STATUS:
+        return True
+    return status == 400 and any(s in (text or "") for s in ("API_KEY_INVALID", "API key not valid", "API key expired"))
+
+
 def parse_keys(name: str):
     raw = os.getenv(name, "") or ""
     for ch in (";", "\n", "\r", "\t", " "):
@@ -149,8 +155,8 @@ async def json_chat(url: str, body: dict, keys):
                 last_status = 502
                 last_message = f"upstream connection failed: {exc.__class__.__name__}"
                 continue
-            if resp.status_code in RETRY_STATUS:
-                last_status = resp.status_code
+            if is_bad_key(resp.status_code, resp.text):
+                last_status = 401 if resp.status_code == 400 else resp.status_code
                 last_message = extract_error(resp.text, resp.status_code)
                 continue
             media = resp.headers.get("content-type", "application/json")
@@ -172,17 +178,17 @@ async def stream_chat(url: str, body: dict, keys):
             last_status = 502
             last_message = f"upstream connection failed: {exc.__class__.__name__}"
             continue
-        if resp.status_code in RETRY_STATUS:
-            last_status = resp.status_code
-            try:
-                last_message = extract_error((await resp.aread()).decode("utf-8", "ignore"), resp.status_code)
-            except Exception:
-                last_message = f"upstream returned {resp.status_code}"
-            await resp.aclose()
-            continue
         if resp.status_code >= 400:
             try:
                 text = (await resp.aread()).decode("utf-8", "ignore")
+            except Exception:
+                text = ""
+            if is_bad_key(resp.status_code, text):
+                last_status = 401 if resp.status_code == 400 else resp.status_code
+                last_message = extract_error(text, resp.status_code)
+                await resp.aclose()
+                continue
+            try:
                 payload = json.loads(text)
             except Exception:
                 text, payload = f"upstream returned {resp.status_code}", None
@@ -527,7 +533,7 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
             )
         except httpx.HTTPError:
             continue
-        if resp.status_code in RETRY_STATUS:
+        if is_bad_key(resp.status_code, resp.text):
             continue
         if resp.status_code != 200:
             break
