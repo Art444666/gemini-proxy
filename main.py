@@ -646,6 +646,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 return
                             all_404 = False
                             buf = ""
+                            decoder = codecs.getincrementaldecoder("utf-8")("ignore")
                             async for chunk in resp.aiter_bytes():
                                 if st.get("cancelled"):
                                     return
