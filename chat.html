@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#262624">
 <title>Gemini Chat</title>
-<link rel="manifest" href='data:application/manifest+json,{"name":"Gemini Chat","short_name":"Chat","start_url":"/chat","display":"standalone","background_color":"%23262624","theme_color":"%23262624","icons":[{"src":"data:image/svg%2bxml,%253Csvg xmlns=%2527http://www.w3.org/2000/svg%2527 viewBox=%25270 0 24 24%2527%253E%253Crect width=%252724%2527 height=%252724%2527 fill=%2527%2523d97757%2527 rx=%25276%2527/%253E%253Cpath d=%2527M12 5l1.5 6.5L20 13l-6.5 1.5L12 21l-1.5-6.5L4 13l6.5-1.5z%2527 fill=%2527white%2527/%253E%253C/svg%253E","sizes":"any","type":"image/svg+xml"}]}'>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
@@ -19,7 +18,7 @@
   --border:#3d3d3a;--border-strong:#52504d;
   --text:#f5f4ef;--text-mute:#a8a29e;--text-dim:#78716c;
   --accent:#d97757;--accent-hover:#c6613f;--accent-soft:rgba(217,119,87,0.15);
-  --code-bg:#1a1917;--error:#e85c5c;--success:#4ade80;--warn:#eab308;
+  --code-bg:#1a1917;--error:#e85c5c;--warn:#eab308;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -32,10 +31,8 @@ button:active{transform:scale(.96)}
 button:focus-visible{outline:2px solid var(--accent)}
 a{color:var(--accent)}
 
-/* Sidebar */
 aside{width:268px;background:var(--bg-side);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:12px;gap:8px;flex-shrink:0}
-.side-head{display:flex;gap:6px}
-#new-chat{flex:1;display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;font-weight:500;text-align:left}
+#new-chat{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;font-weight:500;text-align:left}
 #new-chat:hover{background:var(--bg-hover);border-color:var(--border-strong)}
 #new-chat svg{color:var(--accent);flex-shrink:0}
 .chat-search{background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:13px;color:var(--text)}
@@ -58,13 +55,12 @@ aside{width:268px;background:var(--bg-side);border-right:1px solid var(--border)
 #token{background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--text-mute)}
 #token:focus{border-color:var(--accent);color:var(--text)}
 
-/* Main */
 .app{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
 header.topbar{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--bg)}
 #menu{display:none;font-size:18px;padding:6px 10px}
 .picker-trigger{display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;max-width:100%;min-width:0;font-size:14px}
 .picker-trigger:hover{background:var(--bg-hover);border-color:var(--border-strong)}
-.picker-trigger .model-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.picker-trigger .model-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
 .picker-trigger .reasoning-badge{font-size:11px;padding:2px 6px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-weight:500;display:flex;align-items:center;gap:3px;flex-shrink:0}
 .picker-trigger .chevron{color:var(--text-mute);flex-shrink:0}
 .icon-btn{margin-left:auto;padding:7px 9px;color:var(--text-mute);font-size:16px;display:flex;align-items:center;justify-content:center}
@@ -81,16 +77,12 @@ main#log{flex:1;overflow:auto;padding:24px 16px 8px}
 .user{background:var(--bg-elev);border-radius:16px;padding:10px 14px;white-space:pre-wrap;width:fit-content;max-width:85%;margin-left:auto;margin-right:max(0px,calc(50% - 390px))}
 .error{color:#ffb0b0;border:1px solid #6b3136;background:#2a1a1d;border-radius:10px;padding:10px 14px;font-size:14px}
 
-/* Message hover actions */
 .m-actions{position:absolute;top:-8px;right:0;display:flex;gap:2px;background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:2px;opacity:0;transition:opacity .15s;box-shadow:0 4px 12px rgba(0,0,0,.4);z-index:5}
 .m:hover .m-actions,.user:hover .m-actions{opacity:1}
 .m-actions button{padding:4px 7px;font-size:13px;color:var(--text-mute)}
 .m-actions button:hover{background:var(--bg-hover);color:var(--text)}
 
-/* Assistant */
-.assistant{display:flex;gap:12px;align-items:flex-start}
-.assistant .avatar{flex-shrink:0;width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,var(--accent) 0%,#b85e45 100%);display:flex;align-items:center;justify-content:center;color:white;margin-top:1px;box-shadow:0 0 0 1px rgba(255,255,255,0.06)}
-.assistant .avatar svg{width:14px;height:14px}
+.assistant{display:flex;gap:0;align-items:flex-start}
 .assistant .body{flex:1;min-width:0}
 .assistant .content{line-height:1.65}
 .assistant .content p:first-child{margin-top:0}
@@ -99,7 +91,6 @@ main#log{flex:1;overflow:auto;padding:24px 16px 8px}
 .assistant .content ul,.assistant .content ol{padding-left:22px}
 .assistant .content li{margin:.25em 0}
 
-/* Thinking */
 details.thinking{margin-bottom:10px;font-size:13px;color:var(--text-mute);border-left:2px solid var(--border);padding-left:10px}
 details.thinking summary{cursor:pointer;padding:2px 0;display:flex;align-items:center;gap:6px;list-style:none;user-select:none}
 details.thinking summary::-webkit-details-marker{display:none}
@@ -107,10 +98,7 @@ details.thinking summary::before{content:'▸';transition:transform .15s;display
 details.thinking[open] summary::before{transform:rotate(90deg)}
 details.thinking summary:hover{color:var(--text)}
 details.thinking .reasoning-body{margin-top:6px;padding:8px 10px;background:var(--bg-elev);border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;color:var(--text-mute)}
-details.thinking .reasoning-body::-webkit-scrollbar{width:6px}
-details.thinking .reasoning-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
 
-/* Dots */
 .dots{display:inline-flex;gap:4px;align-items:center;padding:6px 0}
 .dots span{width:6px;height:6px;border-radius:50%;background:var(--text-mute);animation:dotPulse 1.4s infinite both}
 .dots span:nth-child(2){animation-delay:.2s}
@@ -120,7 +108,6 @@ details.thinking .reasoning-body::-webkit-scrollbar-thumb{background:var(--borde
 .live.wait .content::after{display:none}
 @keyframes blink{50%{opacity:0}}
 
-/* Code blocks */
 .code-block{position:relative;margin:12px 0;background:var(--code-bg);border:1px solid var(--border);border-radius:10px;overflow:hidden}
 .code-header{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--bg-elev);border-bottom:1px solid var(--border);font-size:12px;color:var(--text-mute)}
 .code-lang{font-family:ui-monospace,Consolas,monospace;text-transform:uppercase;letter-spacing:.05em;font-size:11px}
@@ -136,12 +123,10 @@ td,th{border:1px solid var(--border);padding:6px 12px;text-align:left}
 th{background:var(--bg-elev);font-weight:600}
 img{max-width:100%;border-radius:8px}
 
-/* Mermaid */
 .mermaid-block{margin:12px 0;background:var(--code-bg);border:1px solid var(--border);border-radius:10px;padding:14px;overflow:auto;text-align:center;color:var(--text-mute);font-size:12px;font-style:italic}
 .mermaid-block.rendered{font-style:normal;color:inherit}
 .mermaid-block svg{max-width:100%;height:auto}
 
-/* Tool cards */
 details.tool-card{max-width:780px;margin:0 auto 10px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg-elev)}
 details.tool-card.error{border-color:#6b3136;background:#2a1a1d}
 details.tool-card summary{cursor:pointer;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:13px;list-style:none;user-select:none}
@@ -168,16 +153,13 @@ details.tool-card[open] summary::before{transform:rotate(90deg)}
 .tool-call-preview{max-width:780px;margin:0 auto 10px;padding:6px 12px;font-size:12px;color:var(--text-dim);font-family:ui-monospace,monospace;display:flex;gap:8px;align-items:center}
 .tool-call-preview .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);animation:dotPulse 1.4s infinite both}
 
-/* Retry banner */
-.retry-banner{max-width:780px;margin:0 auto 10px;padding:8px 12px;background:rgba(234,179,8,.1);border:1px solid var(--warn);border-radius:10px;font-size:13px;color:var(--warn);display:flex;align-items:center;gap:10px}
+.retry-banner{max-width:780px;margin:0 auto 10px;padding:8px 12px;background:rgba(234,179,8,.12);border:1px solid var(--warn);border-radius:10px;font-size:13px;color:var(--warn);display:flex;align-items:center;gap:10px}
 .retry-banner .spinner{width:14px;height:14px;border:2px solid var(--warn);border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;flex-shrink:0}
 .retry-banner .text{flex:1}
 .retry-banner button{padding:3px 8px;background:var(--bg-elev);border:1px solid var(--warn);color:var(--warn);font-size:12px}
 
-/* Usage */
 .usage-info{font-size:11px;color:var(--text-dim);margin-top:8px;font-family:ui-monospace,monospace}
 
-/* Composer */
 footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));background:var(--bg)}
 .composer-box{max-width:780px;margin:0 auto;background:var(--bg-elev);border:1px solid var(--border);border-radius:18px;padding:8px 12px 8px;transition:border-color .15s,box-shadow .15s;position:relative}
 .composer-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -205,7 +187,6 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 #send.busy{background:var(--text-mute);animation:ring 1.2s infinite}
 @keyframes ring{from{box-shadow:0 0 0 0 var(--accent-soft)}to{box-shadow:0 0 0 12px transparent}}
 
-/* Picker popup */
 #model-menu{position:fixed;z-index:100;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.03);padding:8px;max-height:75vh;overflow:auto;min-width:300px;animation:popIn .15s cubic-bezier(.2,.8,.2,1) both}
 @keyframes popIn{from{opacity:0;transform:translateY(-4px) scale(.98)}}
 .menu-search{width:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:14px;margin-bottom:6px}
@@ -219,7 +200,6 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 .model-option .name{font-weight:500;color:var(--text)}
 .model-option .desc{font-size:12px;color:var(--text-mute);margin-top:1px}
 
-/* Reasoning slider */
 .reasoning-control{padding:10px 8px 10px}
 .r-slider{position:relative;height:34px;margin:0;cursor:pointer;touch-action:none;user-select:none;outline:none}
 .r-slider:focus-visible .r-thumb{box-shadow:0 0 0 4px var(--accent-soft)}
@@ -243,7 +223,6 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 .slider-labels span[data-v="3"]{left:100%;transform:translateX(-100%)}
 .slider-labels span.active{color:var(--accent);font-weight:600}
 
-/* Command palette */
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:200;display:flex;align-items:flex-start;justify-content:center;padding-top:15vh;animation:fadeIn .15s both}
 @keyframes fadeIn{from{opacity:0}}
 .palette{width:min(600px,92vw);background:var(--bg-elev);border:1px solid var(--border);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.6);overflow:hidden;animation:popIn .15s cubic-bezier(.2,.8,.2,1) both}
@@ -257,14 +236,12 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 .palette-item .hint{font-size:12px;color:var(--text-dim)}
 .palette-empty{padding:20px;text-align:center;color:var(--text-dim);font-size:14px}
 
-/* Slash menu */
 #slash-menu{position:absolute;bottom:100%;left:0;right:0;margin-bottom:6px;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;box-shadow:0 -8px 24px rgba(0,0,0,.5);max-height:280px;overflow:auto;padding:4px;z-index:10}
 .slash-item{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:8px;cursor:pointer;font-size:13px}
 .slash-item:hover,.slash-item.active{background:var(--bg-hover)}
 .slash-item .cmd{font-family:ui-monospace,monospace;color:var(--accent);font-weight:500;flex-shrink:0}
 .slash-item .desc{color:var(--text-mute);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* Settings popover */
 #settings-pop{position:fixed;z-index:100;background:var(--bg-elev);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.55);padding:14px;min-width:340px;max-width:440px;animation:popIn .15s cubic-bezier(.2,.8,.2,1) both}
 .setting-row{display:flex;flex-direction:column;gap:4px;padding:8px 0}
 .setting-row label{font-size:12px;color:var(--text-mute);text-transform:uppercase;letter-spacing:.05em}
@@ -274,7 +251,6 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 .setting-row .slider-val{font-family:ui-monospace,monospace;color:var(--accent);font-size:12px}
 .setting-help{font-size:11px;color:var(--text-dim);margin-top:2px}
 
-/* Mobile */
 #shade{display:none}
 @media(max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:50;width:min(300px,85vw);transform:translateX(-100%);visibility:hidden;transition:transform .25s cubic-bezier(.2,.8,.2,1),visibility .25s;padding-top:max(12px,env(safe-area-inset-top));padding-bottom:max(12px,env(safe-area-inset-bottom))}
@@ -284,6 +260,7 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
   header.topbar{padding-top:max(10px,env(safe-area-inset-top))}
   #menu{display:flex}
   .picker-trigger,.chip-body,#attach,#mic,#reload,#menu{min-height:38px}
+  .picker-trigger .model-name{max-width:110px}
   #send{width:38px;height:38px;min-width:38px;min-height:38px;flex-basis:38px}
   #attach,#mic{width:38px;height:38px;min-width:38px;min-height:38px;flex-basis:38px}
   textarea,#token,#text,.menu-search,.palette input{font-size:16px}
@@ -291,18 +268,17 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
   footer.composer{padding-left:8px;padding-right:8px}
   .user{margin-right:0;max-width:90%}
   #model-menu,#settings-pop{left:8px!important;right:8px;min-width:auto}
+  .icon-btn{padding:6px 7px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <aside>
-  <div class="side-head">
-    <button id="new-chat">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-      Новый чат
-    </button>
-  </div>
+  <button id="new-chat">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    Новый чат
+  </button>
   <input class="chat-search" id="chat-search" placeholder="Поиск по чатам…" autocomplete="off">
   <div id="list"></div>
   <input id="token" type="password" placeholder="Токен прокси" hidden>
@@ -325,9 +301,9 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
     <div class="composer-box" id="composer-box">
       <div id="slash-menu" hidden></div>
       <div id="chips"></div>
-      <textarea id="text" rows="1" placeholder="Чем помочь? (Ctrl+K — команды, / — слеш-команды)"></textarea>
+      <textarea id="text" rows="1" placeholder="Чем помочь? (Ctrl+K — палитра, / — команды)"></textarea>
       <div class="bar">
-        <button id="attach" title="Прикрепить файлы (или Ctrl+V / drag&drop)">📎</button>
+        <button id="attach" title="Прикрепить файлы (Ctrl+V / drag&drop)">📎</button>
         <input id="files" type="file" multiple hidden>
         <button id="mic" title="Голосовой ввод">🎤</button>
         <label class="chip-toggle" id="wbox"><input type="checkbox" id="web" checked><span class="chip-body">🔍 Поиск</span></label>
@@ -372,7 +348,7 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
   <div class="setting-row">
     <label for="s-temp">Temperature <span class="slider-val" id="s-temp-val">—</span></label>
     <input type="range" id="s-temp" min="0" max="2" step="0.05" value="1">
-    <div class="setting-help">0 — детерминированно, 2 — максимально креативно</div>
+    <div class="setting-help">0 — детерминированно, 2 — креативно</div>
   </div>
   <div class="setting-row">
     <label for="s-topp">Top-P <span class="slider-val" id="s-topp-val">—</span></label>
@@ -392,7 +368,6 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
 </div>
 
 <script>
-// ==================== Safe storage ====================
 const store = {
   get(k) { try { return localStorage.getItem(k) } catch { return null } },
   set(k, v) { try { localStorage.setItem(k, v) } catch {} },
@@ -401,8 +376,6 @@ const store = {
 const $ = id => document.getElementById(id)
 const el = (tag, props) => Object.assign(document.createElement(tag), props)
 const uid = () => Math.random().toString(36).slice(2, 10)
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const escAttr = s => esc(s).replace(/\n/g, '&#10;')
 
 window.addEventListener('error', e => {
   try {
@@ -413,8 +386,6 @@ window.addEventListener('error', e => {
   } catch {}
 })
 
-// ==================== Constants ====================
-const SPARK_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1l1.8 8.2L22 11l-8.2 1.8L12 21l-1.8-8.2L2 11l8.2-1.8z"/></svg>'
 const DEFAULT_SYSTEM = 'Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. Если не уверен, скажи об этом.'
 const REASONING_LABELS = ['Авто','Низкий','Средний','Высокий']
 const REASONING_API = ['', 'low', 'medium', 'high']
@@ -428,27 +399,23 @@ const MODEL_DESC = {
 const SLASH_COMMANDS = [
   { cmd: '/clear', desc: 'Очистить текущий чат' },
   { cmd: '/model', desc: 'Сменить модель' },
-  { cmd: '/think', desc: 'Установить глубину размышлений (low|medium|high|auto)' },
+  { cmd: '/think', desc: 'Глубина размышлений (auto|low|medium|high)' },
   { cmd: '/system', desc: 'Установить системный промпт' },
-  { cmd: '/temp', desc: 'Установить temperature (0-2)' },
+  { cmd: '/temp', desc: 'Temperature (0-2)' },
   { cmd: '/fork', desc: 'Форкнуть чат' },
-  { cmd: '/export', desc: 'Экспортировать в Markdown' },
-  { cmd: '/stop', desc: 'Остановить текущий стрим' },
+  { cmd: '/export', desc: 'Экспорт в Markdown' },
+  { cmd: '/stop', desc: 'Остановить стрим' },
   { cmd: '/retry', desc: 'Повторить последний запрос' },
 ]
 
-// ==================== State ====================
 let chats = [], currentChat = null
 let MODELS = [], CURRENT_MODEL = '', CURRENT_REASONING = 0
 let SETTINGS = { system: '', temperature: null, top_p: null, max_tokens: null }
 const shown = new WeakSet()
 let busy = false
 let modelMenuFilter = ''
-let currentAttachments = []  // {type, file?, text?, label, preview?}
+let currentAttachments = []
 
-function settingsKey(chatId) { return 'settings_' + chatId }
-
-// ==================== Persistence ====================
 function serializeMessage(m) {
   const out = { role: m.role, content: m.content }
   if (Array.isArray(m.content)) {
@@ -456,7 +423,7 @@ function serializeMessage(m) {
       ? { type: 'text', text: '📎 ' + (p.file?.filename || 'файл') + ' (не сохранён)' }
       : p)
   }
-  for (const k of ['tool_calls','tool_call_id','kind','name','cmd','ms','ok','sources','files','reasoningMs','usage']) {
+  for (const k of ['tool_calls','tool_call_id','kind','name','cmd','ms','ok','sources','files','reasoningMs','usage','thought_signature']) {
     if (m[k] !== undefined) out[k] = m[k]
   }
   if (m.reasoning) out.reasoning = m.reasoning.length > 4000 ? m.reasoning.slice(0, 4000) + '…' : m.reasoning
@@ -465,8 +432,7 @@ function serializeMessage(m) {
 
 function save() {
   const kept = chats.filter(c => c.messages.length).map(c => ({
-    id: c.id, title: c.title,
-    messages: c.messages.map(serializeMessage),
+    id: c.id, title: c.title, messages: c.messages.map(serializeMessage),
   }))
   store.set('chats', JSON.stringify(kept))
 }
@@ -488,14 +454,10 @@ function loadSettings() {
     SETTINGS = { system: s.system || '', temperature: s.temperature ?? null, top_p: s.top_p ?? null, max_tokens: s.max_tokens ?? null }
   } catch {}
 }
-
-function saveSettings() {
-  store.set('global_settings', JSON.stringify(SETTINGS))
-}
+function saveSettings() { store.set('global_settings', JSON.stringify(SETTINGS)) }
 
 const auth = () => ({ Authorization: 'Bearer ' + ($('token').value || '').trim() })
 
-// ==================== Markdown rendering ====================
 marked.setOptions({ breaks: true, gfm: true })
 
 function paintBasic(box, role, content) {
@@ -506,47 +468,44 @@ function paintBasic(box, role, content) {
     return
   }
   if (!window.marked || !window.DOMPurify || typeof content !== 'string') {
-    box.style.whiteSpace = 'pre-wrap'
-    box.textContent = content || ''
-    return
+    box.style.whiteSpace = 'pre-wrap'; box.textContent = content || ''; return
   }
-  try {
-    box.innerHTML = DOMPurify.sanitize(marked.parse(content))
-  } catch {
-    box.style.whiteSpace = 'pre-wrap'
-    box.textContent = content || ''
-  }
+  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content)) }
+  catch { box.style.whiteSpace = 'pre-wrap'; box.textContent = content || '' }
 }
 
 function enhanceCodeBlocks(root) {
   root.querySelectorAll('pre').forEach(pre => {
-    if (pre.closest('.code-block')) return
-    const codeEl = pre.querySelector('code') || pre
-    const codeText = codeEl.textContent
-    const lang = [...(codeEl.classList || [])].find(c => c.startsWith('language-'))?.replace('language-', '') || ''
-    if (lang === 'mermaid') {
-      const wrap = el('div', { className: 'mermaid-block', dataset: { code: codeText } })
-      wrap.textContent = 'Диаграмма Mermaid (рендерится…)'
-      pre.parentElement && pre.parentElement.replaceChild(wrap, pre)
-      return
-    }
-    const wrapper = el('div', { className: 'code-block' })
-    const header = el('div', { className: 'code-header' })
-    header.append(
-      el('span', { className: 'code-lang', textContent: lang || 'text' }),
-      el('button', { className: 'code-copy', textContent: 'Копировать', onclick: async e => {
-        e.stopPropagation()
-        try { await navigator.clipboard.writeText(codeText) } catch {}
-        e.target.textContent = '✓'
-        setTimeout(() => e.target.textContent = 'Копировать', 1500)
-      }})
-    )
-    wrapper.append(header, pre)
-    pre.parentElement && pre.parentElement.insertBefore(wrapper, pre)
-    wrapper.append(pre)
-    if (window.hljs && lang && lang !== 'text') {
-      try { hljs.highlightElement(codeEl) } catch {}
-    }
+    try {
+      if (pre.closest('.code-block')) return
+      if (!pre.parentNode) return
+      const codeEl = pre.querySelector('code') || pre
+      const codeText = codeEl.textContent
+      const lang = [...(codeEl.classList || [])].find(c => c.startsWith('language-'))?.replace('language-', '') || ''
+      if (lang === 'mermaid') {
+        const wrap = el('div', { className: 'mermaid-block', dataset: { code: codeText } })
+        wrap.textContent = 'Диаграмма Mermaid (рендерится…)'
+        pre.parentNode.replaceChild(wrap, pre)
+        return
+      }
+      const parent = pre.parentNode
+      const wrapper = el('div', { className: 'code-block' })
+      const header = el('div', { className: 'code-header' })
+      header.append(
+        el('span', { className: 'code-lang', textContent: lang || 'text' }),
+        el('button', { className: 'code-copy', textContent: 'Копировать', onclick: async e => {
+          e.stopPropagation()
+          try { await navigator.clipboard.writeText(codeText) } catch {}
+          e.target.textContent = '✓'
+          setTimeout(() => e.target.textContent = 'Копировать', 1500)
+        }})
+      )
+      parent.replaceChild(wrapper, pre)
+      wrapper.append(header, pre)
+      if (window.hljs && lang && lang !== 'text') {
+        try { hljs.highlightElement(codeEl) } catch {}
+      }
+    } catch (e) { console.warn('enhanceCodeBlocks:', e) }
   })
 }
 
@@ -601,24 +560,19 @@ function paintRich(box, role, content) {
   }
 }
 
-// ==================== Sidebar ====================
 function renderList() {
   const filter = ($('chat-search').value || '').trim().toLowerCase()
   const visible = chats.filter(c => {
     if (!filter) return true
     if ((c.title || '').toLowerCase().includes(filter)) return true
-    return c.messages.some(m => {
-      const txt = typeof m.content === 'string' ? m.content : ''
-      return txt.toLowerCase().includes(filter)
-    })
+    return c.messages.some(m => typeof m.content === 'string' && m.content.toLowerCase().includes(filter))
   })
   $('list').replaceChildren(...visible.map(c => {
     const row = el('div', { className: 'row' + (c === currentChat ? ' on' : '') })
     const item = el('button', { className: 'chat-item', onclick: () => open(c) })
     const status = el('span', { className: 'chat-status' + (c.running ? ' running' : c.unread ? ' unread' : '') })
     const titleWrap = el('div', { style: 'flex:1;min-width:0;overflow:hidden' })
-    const title = el('div', { className: 'chat-title', textContent: c.title })
-    titleWrap.append(title)
+    titleWrap.append(el('div', { className: 'chat-title', textContent: c.title }))
     const last = c.messages[c.messages.length - 1]
     if (last) {
       const snippet = (typeof last.content === 'string' ? last.content : '').slice(0, 80).replace(/\s+/g, ' ')
@@ -640,7 +594,6 @@ function renderList() {
   }))
 }
 
-// ==================== Chat switching ====================
 function open(c) {
   if (!c) {
     c = { id: uid(), title: 'Новый чат', messages: [], running: false, ctrl: null, live: null, unread: false }
@@ -660,7 +613,6 @@ function updateSendButton(chat) {
   $('send').classList.toggle('busy', chat.running)
 }
 
-// ==================== Message rendering ====================
 function showEmptyTitle(log) {
   const title = el('div', { className: 'empty-title' })
   title.innerHTML = 'Чем <em>помочь</em>?'
@@ -722,8 +674,6 @@ function renderUser(m, idx) {
 
 function renderAssistant(m, idx) {
   const box = el('div', { className: 'm assistant' })
-  const avatar = el('div', { className: 'avatar' })
-  avatar.innerHTML = SPARK_SVG
   const body = el('div', { className: 'body' })
   if (m.reasoning) {
     const det = el('details', { className: 'thinking' })
@@ -742,7 +692,7 @@ function renderAssistant(m, idx) {
   if (m.usage) {
     body.append(el('div', { className: 'usage-info', textContent: `↗ ${m.usage.prompt_tokens || 0} · ↙ ${m.usage.completion_tokens || 0} · ∑ ${m.usage.total_tokens || 0}` }))
   }
-  box.append(avatar, body)
+  box.append(body)
   addMessageActions(box, m, idx)
   return box
 }
@@ -773,8 +723,7 @@ function output(m) {
     for (const f of m.files) {
       const a = el('a', { className: 'tool-file', href: f.url, target: '_blank', rel: 'noopener' })
       if ((f.mime || '').startsWith('image/')) {
-        const img = el('img', { src: f.url, alt: f.name })
-        a.append(img)
+        a.append(el('img', { src: f.url, alt: f.name }))
       }
       a.append(el('span', { textContent: f.name + (f.size ? ' (' + formatSize(f.size) + ')' : '') }))
       wrap.append(a)
@@ -801,10 +750,8 @@ function paintLive(chat) {
   }
   box.classList.toggle('wait', !live.content && !live.reasoning && !live.calls?.length && !live.retry)
   box.innerHTML = ''
-  const avatar = el('div', { className: 'avatar' })
-  avatar.innerHTML = SPARK_SVG
   const body = el('div', { className: 'body' })
-  box.append(avatar, body)
+  box.append(body)
   const dur = ((Date.now() - live.started) / 1000).toFixed(1)
 
   if (live.retry) {
@@ -820,9 +767,8 @@ function paintLive(chat) {
     const det = el('details', { className: 'thinking' })
     det.open = true
     const sum = el('summary')
-    if (live.content) {
-      sum.textContent = `🧠 Думал ${dur} с`
-    } else {
+    if (live.content) sum.textContent = `🧠 Думал ${dur} с`
+    else {
       const dots = el('span', { className: 'dots' })
       dots.innerHTML = '<span></span><span></span><span></span>'
       sum.append('🧠 Размышляет ', dots, ` ${dur} с · ${live.reasoning.length} симв.`)
@@ -830,7 +776,6 @@ function paintLive(chat) {
     const rb = el('div', { className: 'reasoning-body', textContent: live.reasoning })
     det.append(sum, rb)
     body.append(det)
-    // Автоскролл вниз внутри reasoning body
     queueMicrotask(() => { rb.scrollTop = rb.scrollHeight })
   } else if (!live.content && !live.calls?.length && !live.retry) {
     const dots = el('div', { className: 'dots' })
@@ -866,7 +811,6 @@ function scrollBottom(force = false) {
   if (force || atBottom) lg.scrollTop = lg.scrollHeight
 }
 
-// ==================== Message operations ====================
 function deleteMessage(idx) {
   if (!currentChat || currentChat.running) return
   currentChat.messages.splice(idx, 1)
@@ -877,8 +821,7 @@ function editMessage(idx) {
   if (!currentChat || currentChat.running) return
   const m = currentChat.messages[idx]
   if (!m || m.role !== 'user') return
-  const text = typeof m.content === 'string' ? m.content : ''
-  $('text').value = text
+  $('text').value = typeof m.content === 'string' ? m.content : ''
   $('text').focus()
   currentChat.messages.splice(idx)
   save(); render()
@@ -886,7 +829,6 @@ function editMessage(idx) {
 
 function regenerateFrom(idx) {
   if (!currentChat || currentChat.running) return
-  // Удалить все сообщения начиная с idx (ассистент), оставив предыдущее user
   const target = currentChat.messages[idx]
   if (target && target.role === 'assistant') {
     currentChat.messages.splice(idx)
@@ -906,23 +848,19 @@ function quoteMessage(m) {
 
 function speak(text, btn) {
   if (!('speechSynthesis' in window)) return
-  if (window.speechSynthesis.speaking) {
-    window.speechSynthesis.cancel()
-    return
-  }
+  if (window.speechSynthesis.speaking) { window.speechSynthesis.cancel(); return }
   const utter = new SpeechSynthesisUtterance(text.slice(0, 4000))
   utter.lang = /[а-яё]/i.test(text) ? 'ru-RU' : 'en-US'
   utter.rate = 1.05
   window.speechSynthesis.speak(utter)
-  if (btn) { btn.textContent = '⏹'; setTimeout(() => { if (window.speechSynthesis.speaking === false) btn.textContent = '🔊' }, 100) }
+  if (btn) { btn.textContent = '⏹'; setTimeout(() => { if (!window.speechSynthesis.speaking) btn.textContent = '🔊' }, 200) }
 }
 
-// ==================== Tool definitions ====================
 const TOOLS = [{
   type: 'function',
   function: {
     name: 'run_bash',
-    description: 'Run a shell command via bash -c. Stateless: each call is a fresh subprocess, state does not persist. Timeout 30 seconds. Returns stdout+stderr and exit code. Files created in /tmp appear in the response as downloadable.',
+    description: 'Run a shell command via bash -c. Stateless: each call is a fresh subprocess, state does not persist. Timeout 30 seconds. Returns stdout+stderr and exit code. Files created in /tmp appear in response as downloadable.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }
   }
 }]
@@ -935,7 +873,6 @@ const SEARCH = {
   }
 }
 
-// ==================== Slider ====================
 const R_SLIDER = $('r-slider')
 const R_THUMB = $('r-thumb')
 const R_PARTICLES = $('r-particles')
@@ -977,12 +914,10 @@ function startParticles() {
   tick()
   particleTimer = setInterval(tick, 160)
 }
-
 function stopParticles() {
   if (particleTimer) { clearInterval(particleTimer); particleTimer = null }
   try { R_PARTICLES.replaceChildren() } catch {}
 }
-
 function setReasoning(v, opts = {}) {
   v = Math.max(0, Math.min(3, Math.round(Number(v) || 0)))
   const prev = CURRENT_REASONING
@@ -991,10 +926,8 @@ function setReasoning(v, opts = {}) {
   applyReasoningUI(v)
   updatePickerTrigger()
   const menuOpen = !$('model-menu').hidden
-  if (v === 3 && menuOpen) {
-    startParticles()
-    if (prev !== 3) spawnParticles(10, 1.25)
-  } else stopParticles()
+  if (v === 3 && menuOpen) { startParticles(); if (prev !== 3) spawnParticles(10, 1.25) }
+  else stopParticles()
 }
 
 function sliderValueFromEvent(e) {
@@ -1031,7 +964,6 @@ document.querySelectorAll('#slider-labels span').forEach(s => {
   s.addEventListener('click', () => setReasoning(Number(s.dataset.v)))
 })
 
-// ==================== Model picker ====================
 function openPicker() {
   const trigger = $('model-picker'), menu = $('model-menu')
   const rect = trigger.getBoundingClientRect()
@@ -1047,17 +979,14 @@ function openPicker() {
   search.focus()
   document.addEventListener('click', outsideClick)
 }
-
 function closePicker() {
   $('model-menu').hidden = true
   stopParticles()
   document.removeEventListener('click', outsideClick)
 }
-
 function outsideClick(e) {
   if (!$('model-menu').contains(e.target) && !$('model-picker').contains(e.target)) closePicker()
 }
-
 function renderPickerMenu(filter = '') {
   const list = $('model-list')
   const q = (filter || '').toLowerCase()
@@ -1073,7 +1002,6 @@ function renderPickerMenu(filter = '') {
     return opt
   }))
 }
-
 function updatePickerTrigger() {
   const trigger = $('model-picker')
   trigger.querySelector('.model-name').textContent = CURRENT_MODEL || 'Модель'
@@ -1081,18 +1009,12 @@ function updatePickerTrigger() {
   if (!CURRENT_REASONING) badge.hidden = true
   else { badge.hidden = false; badge.textContent = '🧠 ' + REASONING_LABELS[CURRENT_REASONING] }
 }
-
 $('model-menu').querySelector('.menu-search').addEventListener('input', e => {
   modelMenuFilter = e.target.value
   renderPickerMenu(modelMenuFilter)
 })
+$('model-picker').onclick = () => { if ($('model-menu').hidden) openPicker(); else closePicker() }
 
-$('model-picker').onclick = () => {
-  if ($('model-menu').hidden) openPicker()
-  else closePicker()
-}
-
-// ==================== Models load ====================
 async function models() {
   $('reload').classList.add('spin')
   try {
@@ -1114,24 +1036,16 @@ async function models() {
     CURRENT_MODEL = MODELS.includes(saved) ? saved : (MODELS.includes(health.default_model) ? health.default_model : MODELS[0])
     updatePickerTrigger()
   } catch {
-    MODELS = ['gemini-2.5-flash']
-    CURRENT_MODEL = MODELS[0]
-    updatePickerTrigger()
-  } finally {
-    $('reload').classList.remove('spin')
-  }
+    MODELS = ['gemini-2.5-flash']; CURRENT_MODEL = MODELS[0]; updatePickerTrigger()
+  } finally { $('reload').classList.remove('spin') }
 }
 
-// ==================== Attachments ====================
 async function fileToAttachment(f) {
   const isImage = /^image\//.test(f.type)
   const isMedia = /^(image|audio|video)\/|pdf$/.test(f.type)
   if (isMedia) {
     const url = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f) })
-    return {
-      type: 'file', file: { filename: f.name, file_data: url },
-      label: f.name, preview: isImage ? url : null, size: f.size, mime: f.type,
-    }
+    return { type: 'file', file: { filename: f.name, file_data: url }, label: f.name, preview: isImage ? url : null, size: f.size, mime: f.type }
   }
   const text = await f.text()
   return { type: 'text', label: f.name, text, size: f.size, mime: f.type }
@@ -1143,51 +1057,42 @@ function renderChips() {
     const chip = el('div', { className: 'chip' })
     if (a.preview) chip.append(el('img', { src: a.preview, alt: a.label }))
     chip.append(el('span', { className: 'name', textContent: (a.type === 'file' ? '📎 ' : '📄 ') + a.label }))
-    chip.append(el('button', { textContent: '×', title: 'Убрать', onclick: () => {
-      currentAttachments.splice(i, 1); renderChips()
-    } }))
+    chip.append(el('button', { textContent: '×', title: 'Убрать', onclick: () => { currentAttachments.splice(i, 1); renderChips() } }))
     return chip
   }))
 }
-
 async function addFiles(fileList) {
   const files = [...fileList]
-  for (const f of files) {
-    try { currentAttachments.push(await fileToAttachment(f)) } catch {}
-  }
+  for (const f of files) { try { currentAttachments.push(await fileToAttachment(f)) } catch {} }
   renderChips()
 }
 
-// ==================== Composer / retry ====================
 function sleep(ms, signal) {
+  if (signal && signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
   return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
+    let done = false
+    const t = setTimeout(() => { if (!done) { done = true; resolve() } }, ms)
+    const onAbort = () => {
+      if (!done) { done = true; clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')) }
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }
-
 function isRetryableError(err) {
-  if (!err || typeof err !== 'string') return false
-  if (/^(429|500|502|503|504)\b/.test(err)) return true
+  if (!err) return false
+  if (/\b(429|500|502|503|504)\b/.test(err)) return true
   if (/quota|rate.?limit|too many requests|RESOURCE_EXHAUSTED/i.test(err)) return true
   if (/network|fetch failed|timeout|ECONN|ENOTFOUND|failed to fetch|load failed/i.test(err)) return true
-  try {
-    const m = err.match(/^\d+:\s*(\{.*\})$/s)
-    if (m) {
-      const j = JSON.parse(m[1])
-      if (j?.error?.code === 'rate_limit_exceeded') return true
-      if (/quota/i.test(j?.error?.message || '')) return true
-    }
-  } catch {}
   return false
 }
 
-const clean = ({ role, content, tool_calls, tool_call_id, name }) => ({
-  role, content: Array.isArray(content) ? content.map(({ label, preview, ...p }) => p) : content,
-  tool_calls, tool_call_id, name,
+const clean = ({ role, content, tool_calls, tool_call_id, name, thought_signature }) => ({
+  role,
+  content: Array.isArray(content) ? content.map(({ label, preview, ...p }) => p) : content,
+  tool_calls, tool_call_id, name, thought_signature,
 })
 
-async function streamParseSSE(resp, chat, ctrl, onEvent) {
+async function parseSSEStream(resp, onEvent, signal) {
   const reader = resp.body.getReader()
   const dec = new TextDecoder()
   let buf = ''
@@ -1195,21 +1100,30 @@ async function streamParseSSE(resp, chat, ctrl, onEvent) {
     const { done, value } = await reader.read()
     if (done) break
     buf += dec.decode(value, { stream: true })
-    const lines = buf.split('\n')
-    buf = lines.pop()
-    for (const line of lines) {
-      if (!line.startsWith('data:')) continue
-      const payload = line.slice(5).trim()
-      if (!payload || payload === '[DONE]') continue
-      let data
-      try { data = JSON.parse(payload) } catch { continue }
-      onEvent(data)
+    let idx
+    while ((idx = buf.indexOf('\n\n')) !== -1) {
+      const event = buf.slice(0, idx)
+      buf = buf.slice(idx + 2)
+      let eventId = null
+      const dataLines = []
+      for (const line of event.split('\n')) {
+        if (line.startsWith('id:')) eventId = parseInt(line.slice(3).trim(), 10)
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (!dataLines.length) continue
+      const payload = dataLines.join('\n')
+      if (!payload || payload === '[DONE]') {
+        onEvent(null, eventId, true)
+        continue
+      }
+      try { onEvent(JSON.parse(payload), eventId, false) } catch {}
     }
   }
 }
 
-async function ask(chat, sandbox, ctrl, streamId) {
-  let answer = '', reasoning = '', error = '', usage = null
+async function ask(chat, sandbox, ctrl, streamId, from_) {
+  let answer = '', reasoning = '', error = '', usage = null, lastId = from_ - 1
+  let doneSeen = false
   const calls = []
   const web = $('web').checked
   const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : [])]
@@ -1219,10 +1133,7 @@ async function ask(chat, sandbox, ctrl, streamId) {
   if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
 
-  const body = {
-    model: CURRENT_MODEL, stream: true,
-    messages: [{ role: 'system', content: system }, ...chat.messages.map(clean)],
-  }
+  const body = { model: CURRENT_MODEL, stream: true, messages: [{ role: 'system', content: system }, ...chat.messages.map(clean)] }
   if (tools.length) body.tools = tools
   const rl = REASONING_API[CURRENT_REASONING]
   if (rl) body.reasoning_effort = rl
@@ -1230,20 +1141,30 @@ async function ask(chat, sandbox, ctrl, streamId) {
   if (SETTINGS.top_p != null) body.top_p = SETTINGS.top_p
   if (SETTINGS.max_tokens != null) body.max_tokens = SETTINGS.max_tokens
 
-  const headers = { ...auth(), 'Content-Type': 'application/json' }
-  if (streamId) headers['X-Stream-Id'] = streamId
-
   try {
-    const r = await fetch('/v1/chat/completions', {
-      method: 'POST', signal: ctrl.signal, headers, body: JSON.stringify(body),
-    })
+    let r
+    if (from_ > 0 && streamId) {
+      r = await fetch(`/stream/attach/${encodeURIComponent(streamId)}?from_=${from_}`, { signal: ctrl.signal, headers: auth() })
+    } else {
+      const headers = { ...auth(), 'Content-Type': 'application/json', 'X-Stream-Id': streamId }
+      r = await fetch('/v1/chat/completions', { method: 'POST', signal: ctrl.signal, headers, body: JSON.stringify(body) })
+    }
     if (!r.ok) {
       const raw = await r.text()
       let message = raw.slice(0, 300)
       try { message = JSON.parse(raw).error.message } catch {}
       throw new Error(r.status + ': ' + message)
     }
-    const onEvent = data => {
+    await parseSSEStream(r, (data, eid, isDone) => {
+      if (typeof eid === 'number') lastId = Math.max(lastId, eid)
+      if (isDone) { doneSeen = true; return }
+      if (!data) return
+      if (data.gateway_retry) {
+        const r2 = data.gateway_retry
+        chat.live.retry = { attempt: r2.attempt, error: r2.error, waitMs: r2.wait_ms }
+        paintLive(chat)
+        return
+      }
       if (data.error) error = 'Ошибка: ' + data.error.message
       const delta = data.choices?.[0]?.delta
       if (delta) {
@@ -1262,11 +1183,11 @@ async function ask(chat, sandbox, ctrl, streamId) {
       chat.live.content = answer
       chat.live.reasoning = reasoning
       chat.live.calls = calls
+      chat.live.retry = null
       if (!chat.live.reasoningMs && answer && reasoning) chat.live.reasoningMs = Date.now() - chat.live.started
       paintLive(chat)
       scrollBottom()
-    }
-    await streamParseSSE(r, chat, ctrl, onEvent)
+    }, ctrl.signal)
   } catch (e) {
     if (e.name !== 'AbortError') error = 'Ошибка: ' + e.message
   }
@@ -1274,28 +1195,44 @@ async function ask(chat, sandbox, ctrl, streamId) {
   return {
     answer, reasoning, error,
     calls: error || aborted ? [] : calls.map(({ index, ...c }) => c),
-    reasoningMs: chat.live?.reasoningMs, usage,
+    reasoningMs: chat.live?.reasoningMs, usage, lastId, streamId, doneSeen,
   }
 }
 
-async function askWithRetry(chat, sandbox, ctrl, streamId) {
+async function askWithRetry(chat, sandbox, ctrl) {
+  const streamId = uid()
   let attempt = 0
+  let from_ = 0
+  let last = { answer: '', reasoning: '', error: '', calls: [], usage: null, reasoningMs: null }
+  store.set('active_stream', JSON.stringify({ chat_id: chat.id, stream_id: streamId, started: Date.now() }))
+
   while (!ctrl.signal.aborted) {
     chat.live.retry = null
-    const result = await ask(chat, sandbox, ctrl, streamId)
-    if (!result.error) return result
-    if (result.answer || result.reasoning || result.calls.length) return result  // partial — not retrying
-    if (!isRetryableError(result.error)) return result
+    const result = await ask(chat, sandbox, ctrl, streamId, from_)
+    last = result
+    if (result.doneSeen) { store.del('active_stream'); return result }
+    if (result.answer || result.reasoning || result.calls.length) {
+      from_ = result.lastId + 1
+      attempt++
+      if (attempt > 8) { store.del('active_stream'); return result }
+      chat.live.retry = { attempt, error: 'обрыв — докачиваю…', waitMs: 1500 }
+      paintLive(chat)
+      try { await sleep(1500, ctrl.signal) } catch { store.del('active_stream'); return result }
+      continue
+    }
+    if (!result.error) { store.del('active_stream'); return result }
+    if (!isRetryableError(result.error)) { store.del('active_stream'); return result }
     attempt++
     const waitMs = Math.min(30000, 1000 * Math.pow(2, attempt - 1)) + Math.random() * 500
     chat.live.retry = { attempt, error: result.error, waitMs }
     paintLive(chat)
-    try { await sleep(waitMs, ctrl.signal) } catch { break }
+    try { await sleep(waitMs, ctrl.signal) } catch { store.del('active_stream'); return result }
+    from_ = 0
   }
-  return { answer: '', reasoning: '', error: ctrl.signal.aborted ? 'Отменено' : 'Не удалось после попыток', calls: [] }
+  store.del('active_stream')
+  return last
 }
 
-// ==================== Tool execution ====================
 async function run(name, args, ctrl) {
   const search = name === 'web_search'
   const r = await fetch(search ? '/search' : '/sandbox/run', {
@@ -1308,18 +1245,13 @@ async function run(name, args, ctrl) {
   if (d.error) return { ok: false, content: 'Ошибка: ' + (d.error.message || JSON.stringify(d.error)) }
   if (!search) {
     const code = typeof d.code === 'number' ? d.code : (d.success ? 0 : 1)
-    return {
-      ok: d.success === true || code === 0,
-      content: `exit ${code}\n${d.output || '(нет вывода)'}`,
-      files: d.files || [],
-    }
+    return { ok: d.success === true || code === 0, content: `exit ${code}\n${d.output || '(нет вывода)'}`, files: d.files || [] }
   }
   const sources = Array.isArray(d.sources) ? d.sources : []
   const links = sources.map(s => `- ${s.title}: ${s.url}`).join('\n')
   return { ok: true, sources, content: (d.answer || '') + (links ? '\n\nИсточники:\n' + links : '\n\n(источники не получены)') }
 }
 
-// ==================== reply ====================
 async function reply(chatRef) {
   const chat = chatRef || currentChat
   if (!chat || chat.running) return
@@ -1335,30 +1267,22 @@ async function reply(chatRef) {
   try {
     for (let step = 0; step < 15 && !ctrl.signal.aborted; step++) {
       chat.live = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
-      const streamId = uid()
-      store.set('active_stream', JSON.stringify({ chat_id: chat.id, stream_id: streamId, started: Date.now() }))
       paintLive(chat)
-
-      const result = await askWithRetry(chat, sandbox, ctrl, streamId)
-      store.del('active_stream')
+      const result = await askWithRetry(chat, sandbox, ctrl)
       error = result.error
       const { answer, reasoning, calls, reasoningMs, usage } = result
 
       if (!calls.length) {
-        if (answer || reasoning) {
-          chat.messages.push({ role: 'assistant', content: answer, reasoning: reasoning || undefined, reasoningMs: reasoningMs || undefined, usage: usage || undefined })
-        } else if (!error && !ctrl.signal.aborted) {
-          error = 'Модель вернула пустой ответ'
-        }
+        if (answer || reasoning) chat.messages.push({ role: 'assistant', content: answer, reasoning: reasoning || undefined, reasoningMs: reasoningMs || undefined, usage: usage || undefined })
+        else if (!error && !ctrl.signal.aborted) error = 'Модель вернула пустой ответ'
         break
       }
-
       chat.messages.push({ role: 'assistant', content: answer, reasoning: reasoning || undefined, reasoningMs: reasoningMs || undefined, tool_calls: calls, usage: usage || undefined })
 
       for (const call of calls) {
         const name = call.function.name
         const started = Date.now()
-        let cmd = '', result, timer
+        let cmd = '', result2, timer
         if (chat === currentChat) {
           const statusEl = el('div', { className: 'tool-running' })
           const spinner = el('span', { className: 'spinner' })
@@ -1376,13 +1300,13 @@ async function reply(chatRef) {
             const ce = document.querySelector('.tool-running .cmd')
             if (ce) ce.textContent = (name === 'web_search' ? 'Ищу: ' : 'Выполняю: ') + cmd.slice(0, 80)
           }
-          result = await run(name, args, ctrl)
+          result2 = await run(name, args, ctrl)
         } catch (e) {
-          result = { ok: false, content: 'Ошибка: ' + (e.name === 'AbortError' ? 'остановлено' : e.message) }
+          result2 = { ok: false, content: 'Ошибка: ' + (e.name === 'AbortError' ? 'остановлено' : e.message) }
         }
         clearInterval(timer)
         document.querySelectorAll('.tool-running').forEach(n => n.remove())
-        const done = { role: 'tool', tool_call_id: call.id, kind: name, name, cmd, ms: Date.now() - started, ...result }
+        const done = { role: 'tool', tool_call_id: call.id, kind: name, name, cmd, ms: Date.now() - started, ...result2 }
         chat.messages.push(done)
         if (chat === currentChat) { $('log').append(output(done)); scrollBottom(true) }
         shown.add(done)
@@ -1392,9 +1316,7 @@ async function reply(chatRef) {
       if (step === 14) error = 'Лимит 15 шагов'
     }
   } finally {
-    chat.running = false
-    chat.ctrl = null
-    chat.live = null
+    chat.running = false; chat.ctrl = null; chat.live = null
     renderList(); updateSendButton(chat); save()
     if (chat === currentChat) {
       render()
@@ -1405,9 +1327,7 @@ async function reply(chatRef) {
         scrollBottom(true)
       }
     } else if (chat.messages.length && chat.messages[chat.messages.length - 1].role !== 'user') {
-      chat.unread = true
-      renderList()
-      notify(chat)
+      chat.unread = true; renderList(); notify(chat)
     }
   }
 }
@@ -1421,14 +1341,11 @@ async function notify(chat) {
   if (document.hidden) {
     let on = true
     const int = setInterval(() => { document.title = (on ? '● ' : '○ ') + 'Ответ готов — Gemini Chat'; on = !on }, 1000)
-    const restore = () => {
-      if (!document.hidden) { clearInterval(int); document.title = 'Gemini Chat'; document.removeEventListener('visibilitychange', restore) }
-    }
+    const restore = () => { if (!document.hidden) { clearInterval(int); document.title = 'Gemini Chat'; document.removeEventListener('visibilitychange', restore) } }
     document.addEventListener('visibilitychange', restore)
   }
 }
 
-// ==================== send ====================
 async function send() {
   const chat = currentChat
   if (!chat) return
@@ -1437,24 +1354,14 @@ async function send() {
   const text = $('text').value.trim()
   const attachments = currentAttachments.slice()
   if (!text && !attachments.length) return
-
-  if ('Notification' in window && Notification.permission === 'default') {
-    try { Notification.requestPermission() } catch {}
-  }
-
-  // Check slash command
-  if (text.startsWith('/') && handleSlash(text)) {
-    $('text').value = ''
-    return
-  }
+  if ('Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission() } catch {} }
+  if (text.startsWith('/') && handleSlash(text)) { $('text').value = ''; updateSlashMenu(); return }
 
   busy = true
   let content = text
   try {
     if (attachments.length) {
-      const parts = attachments.map(a => a.type === 'file'
-        ? { type: 'file', file: a.file }
-        : { type: 'text', text: a.text, label: a.label })
+      const parts = attachments.map(a => a.type === 'file' ? { type: 'file', file: a.file } : { type: 'text', text: a.text, label: a.label })
       if (text) parts.push({ type: 'text', text })
       content = parts
     }
@@ -1469,15 +1376,11 @@ async function send() {
   reply(chat)
 }
 
-// ==================== Slash commands ====================
-let slashActive = false
-let slashFilter = ''
-let slashIndex = 0
-
+let slashActive = false, slashFilter = '', slashIndex = 0
 function updateSlashMenu() {
   const menu = $('slash-menu')
   const val = $('text').value
-  if (!val.startsWith('/') || val.includes('\n')) { menu.hidden = true; slashActive = false; return }
+  if (!val.startsWith('/') || val.includes('\n') || val.includes(' ')) { menu.hidden = true; slashActive = false; return }
   slashActive = true
   slashFilter = val.slice(1).toLowerCase()
   const matches = SLASH_COMMANDS.filter(c => c.cmd.slice(1).includes(slashFilter))
@@ -1491,14 +1394,13 @@ function updateSlashMenu() {
     return item
   }))
 }
-
 function handleSlash(text) {
   const [cmd, ...rest] = text.slice(1).split(/\s+/)
   const arg = rest.join(' ')
   switch (cmd) {
     case 'clear': if (currentChat) { currentChat.messages = []; save(); render(); renderList() } return true
     case 'model': if (arg) { const m = MODELS.find(x => x.toLowerCase().includes(arg.toLowerCase())); if (m) { CURRENT_MODEL = m; store.set('model', m); updatePickerTrigger() } } else openPicker(); return true
-    case 'think': if (arg) { const map = { auto: 0, low: 1, medium: 2, high: 3, выкл: 0, низкий: 1, средний: 2, высокий: 3 }; const v = map[arg.toLowerCase()]; if (v !== undefined) setReasoning(v) } return true
+    case 'think': if (arg) { const map = { auto: 0, low: 1, medium: 2, high: 3, 'выкл': 0, 'низкий': 1, 'средний': 2, 'высокий': 3 }; const v = map[arg.toLowerCase()]; if (v !== undefined) setReasoning(v) } return true
     case 'system': SETTINGS.system = arg; saveSettings(); return true
     case 'temp': { const v = parseFloat(arg); if (!isNaN(v) && v >= 0 && v <= 2) { SETTINGS.temperature = v; saveSettings() } return true }
     case 'fork': if (currentChat) {
@@ -1512,13 +1414,11 @@ function handleSlash(text) {
   return false
 }
 
-// ==================== Export ====================
 function exportChat(format) {
   const chat = currentChat
   if (!chat) return
   if (format === 'json') {
-    const data = { id: chat.id, title: chat.title, messages: chat.messages.map(serializeMessage) }
-    downloadText(chat.title.replace(/[^\wа-я]+/gi, '_') + '.json', JSON.stringify(data, null, 2))
+    downloadText(chat.title.replace(/[^\wа-я]+/gi, '_') + '.json', JSON.stringify({ id: chat.id, title: chat.title, messages: chat.messages.map(serializeMessage) }, null, 2))
     return
   }
   if (format === 'copy') {
@@ -1530,7 +1430,6 @@ function exportChat(format) {
     navigator.clipboard.writeText(text)
     return
   }
-  // md
   const lines = ['# ' + chat.title, '']
   for (const m of chat.messages) {
     if (m.role === 'user') {
@@ -1539,7 +1438,7 @@ function exportChat(format) {
       lines.push('')
     } else if (m.role === 'assistant') {
       lines.push('## Assistant', '')
-      if (m.reasoning) { lines.push('<details><summary>🧠 Размышления</summary>', '', m.reasoning, '', '</details>', '') }
+      if (m.reasoning) lines.push('<details><summary>🧠 Размышления</summary>', '', m.reasoning, '', '</details>', '')
       lines.push(m.content || '')
       lines.push('')
     } else if (m.role === 'tool') {
@@ -1548,7 +1447,6 @@ function exportChat(format) {
   }
   downloadText(chat.title.replace(/[^\wа-я]+/gi, '_') + '.md', lines.join('\n'))
 }
-
 function downloadText(filename, text) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -1557,42 +1455,21 @@ function downloadText(filename, text) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// ==================== Command palette ====================
-let paletteItems = []
-let paletteIndex = 0
-
-function openPalette() {
-  $('palette-overlay').hidden = false
-  const inp = $('palette-input')
-  inp.value = ''
-  inp.focus()
-  renderPalette('')
-}
-
-function closePalette() {
-  $('palette-overlay').hidden = true
-}
-
+let paletteItems = [], paletteIndex = 0
+function openPalette() { $('palette-overlay').hidden = false; $('palette-input').value = ''; $('palette-input').focus(); renderPalette('') }
+function closePalette() { $('palette-overlay').hidden = true }
 function renderPalette(q) {
-  q = q.trim().toLowerCase()
+  q = (q || '').trim().toLowerCase()
   const items = []
-  for (const c of SLASH_COMMANDS) {
-    items.push({ icon: '/', title: c.cmd, hint: c.desc, run: () => { closePalette(); $('text').value = c.cmd + ' '; $('text').focus(); $('text').dispatchEvent(new Event('input')) } })
-  }
-  for (const m of MODELS) {
-    items.push({ icon: '🧠', title: m, hint: MODEL_DESC[m] || 'модель', run: () => { closePalette(); CURRENT_MODEL = m; store.set('model', m); updatePickerTrigger() } })
-  }
-  for (const c of chats) {
-    items.push({ icon: '💬', title: c.title, hint: 'чат · ' + c.messages.length + ' сообщ.', run: () => { closePalette(); open(c) } })
-  }
+  for (const c of SLASH_COMMANDS) items.push({ icon: '/', title: c.cmd, hint: c.desc, run: () => { closePalette(); $('text').value = c.cmd + ' '; $('text').focus(); $('text').dispatchEvent(new Event('input')) } })
+  for (const m of MODELS) items.push({ icon: '🧠', title: m, hint: MODEL_DESC[m] || 'модель', run: () => { closePalette(); CURRENT_MODEL = m; store.set('model', m); updatePickerTrigger() } })
+  for (const c of chats) items.push({ icon: '💬', title: c.title, hint: 'чат · ' + c.messages.length + ' сообщ.', run: () => { closePalette(); open(c) } })
   items.push({ icon: '＋', title: 'Новый чат', hint: '', run: () => { closePalette(); open() } })
   items.push({ icon: '↻', title: 'Обновить модели', hint: '', run: () => { closePalette(); models() } })
   items.push({ icon: '⚙', title: 'Настройки', hint: 'система, температура', run: () => { closePalette(); openSettings() } })
-
   const filtered = q ? items.filter(it => (it.title + ' ' + it.hint).toLowerCase().includes(q)) : items
   paletteItems = filtered.slice(0, 50)
   paletteIndex = Math.min(paletteIndex, paletteItems.length - 1)
-
   const list = $('palette-items')
   if (!paletteItems.length) { list.innerHTML = '<div class="palette-empty">Ничего не найдено</div>'; return }
   list.replaceChildren(...paletteItems.map((it, i) => {
@@ -1602,7 +1479,6 @@ function renderPalette(q) {
     return el_
   }))
 }
-
 $('palette-input').addEventListener('input', e => { paletteIndex = 0; renderPalette(e.target.value) })
 $('palette-input').addEventListener('keydown', e => {
   if (e.key === 'ArrowDown') { e.preventDefault(); paletteIndex = Math.min(paletteIndex + 1, paletteItems.length - 1); renderPalette($('palette-input').value) }
@@ -1612,13 +1488,11 @@ $('palette-input').addEventListener('keydown', e => {
 })
 $('palette-overlay').addEventListener('click', e => { if (e.target === $('palette-overlay')) closePalette() })
 
-// ==================== Settings popover ====================
 function openSettings() {
   const pop = $('settings-pop')
   const rect = $('settings-btn').getBoundingClientRect()
   pop.style.top = (rect.bottom + 8) + 'px'
-  pop.style.right = '14px'
-  pop.style.left = 'auto'
+  pop.style.right = '14px'; pop.style.left = 'auto'
   pop.hidden = false
   $('s-system').value = SETTINGS.system || ''
   $('s-temp').value = SETTINGS.temperature ?? 1
@@ -1629,16 +1503,8 @@ function openSettings() {
   $('s-maxtok-val').textContent = SETTINGS.max_tokens ?? '∞'
   document.addEventListener('click', settingsOutside)
 }
-
-function closeSettings() {
-  $('settings-pop').hidden = true
-  document.removeEventListener('click', settingsOutside)
-}
-
-function settingsOutside(e) {
-  if (!$('settings-pop').contains(e.target) && !$('settings-btn').contains(e.target)) closeSettings()
-}
-
+function closeSettings() { $('settings-pop').hidden = true; document.removeEventListener('click', settingsOutside) }
+function settingsOutside(e) { if (!$('settings-pop').contains(e.target) && !$('settings-btn').contains(e.target)) closeSettings() }
 $('s-system').addEventListener('input', e => { SETTINGS.system = e.target.value; saveSettings() })
 $('s-temp').addEventListener('input', e => {
   const v = parseFloat(e.target.value)
@@ -1659,7 +1525,6 @@ $('s-maxtok').addEventListener('input', e => {
   saveSettings()
 })
 
-// ==================== Stream resume ====================
 async function tryResumeStream() {
   const raw = store.get('active_stream')
   if (!raw) return
@@ -1667,24 +1532,30 @@ async function tryResumeStream() {
   try { info = JSON.parse(raw) } catch { store.del('active_stream'); return }
   const chat = chats.find(c => c.id === info.chat_id)
   if (!chat || !info.stream_id) { store.del('active_stream'); return }
-  // Проверим что стрим жив
   try {
     const r = await fetch('/stream/status/' + info.stream_id, { headers: auth() })
     if (!r.ok) { store.del('active_stream'); return }
     const st = await r.json()
-    if (st.done) { store.del('active_stream'); return }
+    if (st.done) {
+      // Stream done but we never pushed the message (we crashed). Attach from 0 and rebuild
+    }
   } catch { store.del('active_stream'); return }
-  // Возобновляем
+
   const ctrl = new AbortController()
   chat.ctrl = ctrl; chat.running = true
   chat.live = { content: '', reasoning: '', calls: [], started: info.started || Date.now(), reasoningMs: 0, retry: null }
-  renderList(); open(chat); updateSendButton(chat); paintLive(chat)
-  let answer = '', reasoning = '', error = '', usage = null
+  open(chat)
+  updateSendButton(chat); paintLive(chat)
+
+  let answer = '', reasoning = '', error = '', usage = null, doneSeen = false
   const calls = []
   try {
     const r = await fetch('/stream/attach/' + info.stream_id + '?from_=0', { signal: ctrl.signal, headers: auth() })
     if (!r.ok) throw new Error('attach failed: ' + r.status)
-    await streamParseSSE(r, chat, ctrl, data => {
+    await parseSSEStream(r, (data, eid, isDone) => {
+      if (isDone) { doneSeen = true; return }
+      if (!data) return
+      if (data.gateway_retry) return
       if (data.error) error = 'Ошибка: ' + data.error.message
       const delta = data.choices?.[0]?.delta
       if (delta) {
@@ -1701,11 +1572,12 @@ async function tryResumeStream() {
       if (data.usage) usage = data.usage
       chat.live.content = answer; chat.live.reasoning = reasoning; chat.live.calls = calls
       paintLive(chat); scrollBottom()
-    })
+    }, ctrl.signal)
     store.del('active_stream')
-    if (answer || reasoning) chat.messages.push({ role: 'assistant', content: answer, reasoning: reasoning || undefined, usage: usage || undefined })
-    // Если были tool calls — упрощённо: показываем их как сообщения, но не выполняем автоматически
-    // (выполнение требует полного workflow, при resume пропускаем для простоты)
+    const alreadyPushed = chat.messages.some(m => m.role === 'assistant' && m.content && answer.startsWith(m.content.slice(0, 30)))
+    if ((answer || reasoning) && !alreadyPushed) {
+      chat.messages.push({ role: 'assistant', content: answer, reasoning: reasoning || undefined, usage: usage || undefined })
+    }
     save(); render()
   } catch (e) {
     store.del('active_stream')
@@ -1716,7 +1588,6 @@ async function tryResumeStream() {
   }
 }
 
-// ==================== Handlers ====================
 $('send').onclick = send
 $('reload').onclick = models
 $('new-chat').onclick = () => open()
@@ -1729,27 +1600,18 @@ $('chat-search').addEventListener('input', renderList)
 
 $('text').oninput = () => {
   updateSlashMenu()
-  const grow = () => {
-    if (!CSS.supports('field-sizing', 'content')) {
-      $('text').style.height = 'auto'
-      $('text').style.height = Math.min($('text').scrollHeight, 180) + 'px'
-    }
+  if (!CSS.supports('field-sizing', 'content')) {
+    $('text').style.height = 'auto'
+    $('text').style.height = Math.min($('text').scrollHeight, 180) + 'px'
   }
-  grow()
 }
-
 $('text').onkeydown = e => {
   if (slashActive && !$('slash-menu').hidden) {
     const matches = SLASH_COMMANDS.filter(c => c.cmd.slice(1).includes(slashFilter))
     if (e.key === 'ArrowDown') { e.preventDefault(); slashIndex = Math.min(slashIndex + 1, matches.length - 1); updateSlashMenu(); return }
     if (e.key === 'ArrowUp') { e.preventDefault(); slashIndex = Math.max(slashIndex - 1, 0); updateSlashMenu(); return }
     if (e.key === 'Tab' || e.key === 'Enter') {
-      if (matches[slashIndex]) {
-        e.preventDefault()
-        $('text').value = matches[slashIndex].cmd + ' '
-        $('slash-menu').hidden = true; slashActive = false
-        return
-      }
+      if (matches[slashIndex]) { e.preventDefault(); $('text').value = matches[slashIndex].cmd + ' '; $('slash-menu').hidden = true; slashActive = false; return }
     }
     if (e.key === 'Escape') { $('slash-menu').hidden = true; slashActive = false; return }
   }
@@ -1758,10 +1620,8 @@ $('text').onkeydown = e => {
     if (!currentChat || !currentChat.running) send()
   }
 }
-
 $('token').onchange = () => { store.set('token', ($('token').value || '').trim()); models() }
 
-// Drag&drop + paste
 const composerBox = $('composer-box')
 composerBox.addEventListener('dragover', e => { e.preventDefault(); composerBox.classList.add('drag-over') })
 composerBox.addEventListener('dragleave', () => composerBox.classList.remove('drag-over'))
@@ -1775,17 +1635,13 @@ document.addEventListener('paste', async e => {
   if (files.length) { e.preventDefault(); await addFiles(files) }
 })
 
-// Mic (Web Speech API)
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-let recognition = null
-let recording = false
+let recognition = null, recording = false
 $('mic').onclick = () => {
   if (!SpeechRecognition) { alert('Голосовой ввод не поддерживается браузером'); return }
   if (recording) { recognition?.stop(); return }
   recognition = new SpeechRecognition()
-  recognition.lang = 'ru-RU'
-  recognition.continuous = true
-  recognition.interimResults = true
+  recognition.lang = 'ru-RU'; recognition.continuous = true; recognition.interimResults = true
   let baseText = $('text').value
   recognition.onresult = e => {
     let interim = '', final = ''
@@ -1800,12 +1656,9 @@ $('mic').onclick = () => {
   }
   recognition.onend = () => { recording = false; $('mic').classList.remove('recording') }
   recognition.onerror = () => { recording = false; $('mic').classList.remove('recording') }
-  recognition.start()
-  recording = true
-  $('mic').classList.add('recording')
+  recognition.start(); recording = true; $('mic').classList.add('recording')
 }
 
-// Export menu
 $('export-btn').onclick = e => {
   e.stopPropagation()
   const menu = $('export-menu')
@@ -1815,15 +1668,11 @@ $('export-btn').onclick = e => {
   menu.hidden = false
   const close = () => { menu.hidden = true; document.removeEventListener('click', close) }
   setTimeout(() => document.addEventListener('click', close), 0)
-  menu.querySelectorAll('[data-export]').forEach(opt => {
-    opt.onclick = () => { exportChat(opt.dataset.export); close() }
-  })
+  menu.querySelectorAll('[data-export]').forEach(opt => { opt.onclick = () => { exportChat(opt.dataset.export); close() } })
 }
 
-// Settings
 $('settings-btn').onclick = e => { e.stopPropagation(); openSettings() }
 
-// Ctrl+K, Ctrl+E
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette() }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') { e.preventDefault(); exportChat('md') }
@@ -1837,7 +1686,6 @@ window.visualViewport?.addEventListener('resize', () => {
   if (visualViewport.scale === 1) { document.body.style.height = visualViewport.height + 'px'; scrollTo(0, 0) }
 })
 
-// ==================== Init ====================
 try {
   $('token').value = store.get('token') || ''
   loadSettings()
