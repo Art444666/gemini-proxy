@@ -5,10 +5,11 @@ import time
 import json
 import uuid
 import asyncio
-import pathlib
+import random
 import sys
 import subprocess
 import tempfile
+import pathlib
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -28,7 +29,8 @@ RETRY_STATUS = {401, 402, 403, 429, 503}
 
 GENERATED_FILES_STORE = {}
 STREAM_STORE = {}
-STREAM_TTL = int(os.getenv("STREAM_TTL", "") or 600)
+STREAM_TASKS = {}
+STREAM_TTL = int(os.getenv("STREAM_TTL", "") or 900)
 
 SANDBOX_TIMEOUT = int(os.getenv("SANDBOX_TIMEOUT", "") or 30)
 SANDBOX_MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "") or 100_000)
@@ -45,7 +47,6 @@ FILE_PART_TYPES = {
     "file", "input_file", "file_data", "file_url", "input_file_data", "attachment",
     "document", "audio", "input_audio", "audio_url", "video", "input_video",
 }
-TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv", "application/x-yaml")
 
 
 def is_bad_key(status: int, text: str) -> bool:
@@ -143,56 +144,119 @@ def gemini_model(model: str) -> str:
     return GEMINI_DEFAULT_MODEL
 
 
-def is_upstream_failure(result) -> bool:
-    status = getattr(result, "status_code", 200)
-    return status in RETRY_STATUS or status >= 500
-
-
-def is_model_not_found(result) -> bool:
-    return getattr(result, "status_code", 200) == 404
-
-
 def supports_thinking(model: str) -> bool:
-    return model.lower().startswith(("gemini-2.5", "gemini-2-5", "gemini-3", "gemini-3-"))
+    return model.lower().startswith(("gemini-2.5", "gemini-2-5", "gemini-3"))
+
+
+def extract_error(text: str, status: int):
+    try:
+        payload = json.loads(text)
+        if isinstance(payload, list) and payload:
+            payload = payload[0]
+        if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+            return payload["error"].get("message") or text[:400]
+        if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+            return payload["error"]
+    except Exception:
+        pass
+    return (text or f"upstream returned {status}")[:400]
 
 
 # ============ Stream store ============
-def register_stream(stream_id: str):
-    if not stream_id:
-        return None
-    if len(STREAM_STORE) > 500:
-        cutoff = time.time() - STREAM_TTL
-        for sid in [k for k, v in STREAM_STORE.items() if v["done"] and v["created"] < cutoff]:
+def cleanup_streams():
+    now = time.time()
+    for sid in list(STREAM_STORE.keys()):
+        st = STREAM_STORE[sid]
+        if st["done"] and now - st["created"] > STREAM_TTL:
             STREAM_STORE.pop(sid, None)
-    st = {"chunks": [], "done": False, "status": 200, "error": None,
-          "event": asyncio.Event(), "created": time.time()}
+            task = STREAM_TASKS.pop(sid, None)
+            if task and not task.done():
+                task.cancel()
+
+
+def register_stream(stream_id: str):
+    cleanup_streams()
+    if stream_id in STREAM_STORE:
+        return STREAM_STORE[stream_id], False
+    st = {"chunks": [], "done": False, "saw_done": False,
+          "event": asyncio.Event(), "created": time.time(), "cancelled": False}
     STREAM_STORE[stream_id] = st
-    return st
+    return st, True
 
 
-@app.get("/stream/attach/{stream_id}")
-async def stream_attach(stream_id: str, from_: int = 0):
+def append_sse(st, payload):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    if not payload:
+        return
+    if not payload.endswith(b"\n\n"):
+        if payload.endswith(b"\n"):
+            payload += b"\n"
+        else:
+            payload += b"\n\n"
+    st["chunks"].append(payload)
+    if b"[DONE]" in payload:
+        st["saw_done"] = True
+    st["event"].set()
+
+
+def emit_delta(st, delta, finish=None):
+    obj = {"choices": [{"delta": delta, "index": 0}]}
+    if finish:
+        obj["choices"][0]["finish_reason"] = finish
+    append_sse(st, f"data: {json.dumps(obj, ensure_ascii=False)}\n\n")
+
+
+def emit_usage(st, um):
+    obj = {
+        "choices": [{"delta": {}, "finish_reason": None, "index": 0}],
+        "usage": {
+            "prompt_tokens": um.get("promptTokenCount", 0),
+            "completion_tokens": um.get("candidatesTokenCount", 0),
+            "total_tokens": um.get("totalTokenCount", 0),
+        }
+    }
+    append_sse(st, f"data: {json.dumps(obj, ensure_ascii=False)}\n\n")
+
+
+def emit_error(st, message):
+    obj = {"error": {"message": message, "type": "api_error", "code": "upstream_error"}}
+    append_sse(st, f"data: {json.dumps(obj, ensure_ascii=False)}\n\n")
+
+
+def emit_gateway_retry(st, attempt, wait_s, message):
+    obj = {"gateway_retry": {"attempt": attempt, "wait_ms": int(wait_s * 1000), "error": message}}
+    append_sse(st, f"data: {json.dumps(obj, ensure_ascii=False)}\n\n")
+
+
+def stream_attach_response(stream_id: str, from_: int = 0):
     st = STREAM_STORE.get(stream_id)
     if not st:
         return error_response("Stream not found or expired.", 404, "api_error", "stream_not_found")
 
     async def gen():
-        cursor = max(0, int(from_))
+        idx = max(0, int(from_))
         while True:
+            st["event"].clear()
             chunks = st["chunks"]
-            while cursor < len(chunks):
-                yield chunks[cursor]
-                cursor += 1
+            while idx < len(chunks):
+                yield f"id: {idx}\n".encode() + chunks[idx]
+                idx += 1
             if st["done"]:
                 break
-            st["event"].clear()
             try:
-                await asyncio.wait_for(st["event"].wait(), timeout=25)
+                await asyncio.wait_for(st["event"].wait(), timeout=15)
             except asyncio.TimeoutError:
                 yield b": ping\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+        headers={"Cache-Control": "no-cache, no-transform",
+                 "Connection": "keep-alive", "X-Accel-Buffering": "no"})
+
+
+@app.get("/stream/attach/{stream_id}")
+async def stream_attach(stream_id: str, from_: int = 0):
+    return stream_attach_response(stream_id, from_)
 
 
 @app.get("/stream/status/{stream_id}")
@@ -200,7 +264,20 @@ async def stream_status(stream_id: str):
     st = STREAM_STORE.get(stream_id)
     if not st:
         return error_response("Stream not found.", 404, "api_error", "stream_not_found")
-    return {"done": st["done"], "chunks": len(st["chunks"]), "created": st["created"]}
+    return {"done": st["done"], "chunks": len(st["chunks"]), "created": st["created"],
+            "cancelled": st["cancelled"]}
+
+
+@app.post("/stream/cancel/{stream_id}")
+async def stream_cancel(stream_id: str):
+    st = STREAM_STORE.get(stream_id)
+    if st:
+        st["cancelled"] = True
+        st["event"].set()
+        t = STREAM_TASKS.get(stream_id)
+        if t and not t.done():
+            t.cancel()
+    return {"cancelled": True}
 
 
 # ============ Native Gemini conversion ============
@@ -259,6 +336,7 @@ def _convert_user_content(content):
 
 def convert_to_native(body: dict):
     model = gemini_model(body.get("model") or "")
+    thinking = supports_thinking(model)
     messages = body.get("messages") or []
     tools = body.get("tools") or []
     effort = body.get("reasoning_effort")
@@ -277,19 +355,32 @@ def convert_to_native(body: dict):
         role = m.get("role")
         if role == "system":
             c = m.get("content")
-            system_text += (c if isinstance(c, str) else "") + "\n\n"
+            if isinstance(c, str):
+                system_text += c + "\n\n"
+            elif isinstance(c, list):
+                system_text += "\n".join(p.get("text", "") for p in c if isinstance(p, dict)) + "\n\n"
             continue
         if role == "user":
             contents.append({"role": "user", "parts": _convert_user_content(m.get("content"))})
         elif role == "assistant":
             parts = []
             c = m.get("content")
+            msg_sig = m.get("thought_signature")
+            text_added = False
             if isinstance(c, str) and c:
-                parts.append({"text": c})
+                part = {"text": c}
+                if msg_sig and thinking:
+                    part["thoughtSignature"] = msg_sig
+                    text_added = True
+                parts.append(part)
             elif isinstance(c, list):
                 for p in c:
                     if isinstance(p, dict) and p.get("text"):
-                        parts.append({"text": p["text"]})
+                        part = {"text": p["text"]}
+                        if msg_sig and thinking and not text_added:
+                            part["thoughtSignature"] = msg_sig
+                            text_added = True
+                        parts.append(part)
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 try:
@@ -298,7 +389,14 @@ def convert_to_native(body: dict):
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
-                parts.append({"functionCall": {"name": fn.get("name", ""), "args": args}})
+                part = {"functionCall": {"name": fn.get("name", ""), "args": args}}
+                sig = ((tc.get("extra_content") or {}).get("google") or {}).get("thought_signature") \
+                      or tc.get("thought_signature")
+                if sig:
+                    part["thoughtSignature"] = sig
+                elif thinking:
+                    part["thoughtSignature"] = "skip_thought_signature_validator"
+                parts.append(part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
         elif role == "tool":
@@ -306,6 +404,8 @@ def convert_to_native(body: dict):
             content = m.get("content")
             if not isinstance(content, str):
                 content = json.dumps(content, ensure_ascii=False) if content is not None else ""
+            if len(content) > 20000:
+                content = content[:20000] + "\n... [truncated]"
             contents.append({
                 "role": "user",
                 "parts": [{"functionResponse": {"name": name, "response": {"content": content}}}]
@@ -349,111 +449,229 @@ def convert_to_native(body: dict):
     return model, native
 
 
-def _emit_openai_chunk(delta: dict, finish: str = None):
-    obj = {"choices": [{"delta": delta, "index": 0}]}
-    if finish:
-        obj["choices"][0]["finish_reason"] = finish
-    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+class NativeFallback(Exception):
+    def __init__(self, status, text):
+        self.status = status
+        self.text = text
 
 
-async def native_stream_chat(body: dict, keys, stream_id: str = None):
+async def consume_native(stream_id: str, body: dict):
+    st = STREAM_STORE[stream_id]
     model, native = convert_to_native(body)
     url = f"{GEMINI_NATIVE_BASE}/models/{model}:streamGenerateContent?alt=sse"
-    st = register_stream(stream_id) if stream_id else None
+    attempt = 0
+    emitted_any = False
+    last_status, last_text = 502, "no keys"
 
-    async def relay():
-        client = httpx.AsyncClient(timeout=TIMEOUT)
-        done_emitted = False
-        try:
+    while not st.get("cancelled"):
+        keys = gemini_pool.order()
+        if not keys:
+            emit_error(st, "No Gemini API keys configured.")
+            return
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             for key in keys:
-                async with client.stream("POST", url, json=native,
-                    headers={"x-goog-api-key": key, "Content-Type": "application/json"}) as resp:
-                    if resp.status_code >= 400:
-                        text = (await resp.aread()).decode("utf-8", "ignore")
-                        err = {"error": {"message": extract_error(text, resp.status_code),
-                                         "type": "api_error", "code": "upstream_error"}}
-                        chunk = f"data: {json.dumps(err)}\n\n".encode()
-                        if st: st["chunks"].append(chunk); st["event"].set()
-                        yield chunk
-                        if is_bad_key(resp.status_code, text) or resp.status_code >= 500:
-                            continue
-                        return
-                    tool_index = 0
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        payload = line[6:].strip()
-                        if not payload or payload == "[DONE]":
-                            continue
-                        try:
-                            data = json.loads(payload)
-                        except Exception:
-                            continue
-                        candidates = data.get("candidates") or []
-                        if not candidates:
-                            continue
-                        cand = candidates[0]
-                        parts = (cand.get("content") or {}).get("parts") or []
-                        for part in parts:
-                            if part.get("thought") and part.get("text"):
-                                chunk = _emit_openai_chunk({"reasoning_content": part["text"]})
-                                if st: st["chunks"].append(chunk); st["event"].set()
-                                yield chunk
-                            elif part.get("text"):
-                                chunk = _emit_openai_chunk({"content": part["text"]})
-                                if st: st["chunks"].append(chunk); st["event"].set()
-                                yield chunk
-                            elif part.get("functionCall"):
-                                fc = part["functionCall"]
-                                tid = f"call_{uuid.uuid4().hex[:12]}"
-                                args_str = json.dumps(fc.get("args") or {}, ensure_ascii=False)
-                                delta = {"tool_calls": [{
-                                    "index": tool_index, "id": tid, "type": "function",
-                                    "function": {"name": fc.get("name", ""), "arguments": args_str}
-                                }]}
-                                chunk = _emit_openai_chunk(delta)
-                                if st: st["chunks"].append(chunk); st["event"].set()
-                                yield chunk
-                                tool_index += 1
-                        um = data.get("usageMetadata") or {}
-                        if um and not done_emitted:
-                            usage_chunk = {
-                                "choices": [{"delta": {}, "finish_reason": None, "index": 0}],
-                                "usage": {
-                                    "prompt_tokens": um.get("promptTokenCount", 0),
-                                    "completion_tokens": um.get("candidatesTokenCount", 0),
-                                    "total_tokens": um.get("totalTokenCount", 0),
-                                }
-                            }
-                            chunk = f"data: {json.dumps(usage_chunk)}\n\n".encode()
-                            if st: st["chunks"].append(chunk); st["event"].set()
-                            yield chunk
-                        fr = cand.get("finishReason")
-                        if fr:
-                            finish = "stop" if fr == "STOP" else fr.lower()
-                            chunk = _emit_openai_chunk({}, finish=finish)
-                            if st: st["chunks"].append(chunk); st["event"].set()
-                            yield chunk
-                            done_emitted = True
-                    end_chunk = b"data: [DONE]\n\n"
-                    if st: st["chunks"].append(end_chunk); st["event"].set()
-                    yield end_chunk
+                if st.get("cancelled"):
                     return
-            # all keys failed
-            err = {"error": {"message": "all keys failed", "type": "api_error", "code": "no_keys"}}
-            chunk = f"data: {json.dumps(err)}\n\n".encode()
-            if st: st["chunks"].append(chunk); st["event"].set()
-            yield chunk
-        finally:
-            await client.aclose()
-            if st: st["done"] = True; st["event"].set()
+                try:
+                    async with client.stream("POST", url, json=native,
+                        headers={"x-goog-api-key": key, "Content-Type": "application/json"}) as resp:
+                        if resp.status_code >= 400:
+                            text = (await resp.aread()).decode("utf-8", "ignore")
+                            last_status, last_text = resp.status_code, text
+                            if is_bad_key(resp.status_code, text) or resp.status_code in (429, 500, 502, 503, 504):
+                                continue
+                            raise NativeFallback(resp.status_code, text)
+                        tool_index = 0
+                        pending_sig = None
+                        done_emitted = False
+                        async for line in resp.aiter_lines():
+                            if st.get("cancelled"):
+                                return
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if not payload or payload == "[DONE]":
+                                continue
+                            try:
+                                data = json.loads(payload)
+                            except Exception:
+                                continue
+                            cands = data.get("candidates") or []
+                            if not cands:
+                                continue
+                            cand = cands[0] or {}
+                            parts = (cand.get("content") or {}).get("parts") or []
+                            for part in parts:
+                                if st.get("cancelled"):
+                                    return
+                                sig = part.get("thoughtSignature") or part.get("thought_signature")
+                                if sig:
+                                    pending_sig = sig
+                                if part.get("thought") and part.get("text"):
+                                    delta = {"reasoning_content": part["text"]}
+                                    if sig:
+                                        delta["thought_signature"] = sig
+                                    emit_delta(st, delta)
+                                    emitted_any = True
+                                elif part.get("text"):
+                                    delta = {"content": part["text"]}
+                                    if sig:
+                                        delta["thought_signature"] = sig
+                                    emit_delta(st, delta)
+                                    emitted_any = True
+                                elif part.get("functionCall"):
+                                    fc = part["functionCall"] or {}
+                                    tid = f"call_{uuid.uuid4().hex[:12]}"
+                                    args_obj = fc.get("args") or {}
+                                    args_str = json.dumps(args_obj, ensure_ascii=False)
+                                    call_obj = {
+                                        "index": tool_index, "id": tid, "type": "function",
+                                        "function": {"name": fc.get("name", ""), "arguments": args_str}
+                                    }
+                                    eff_sig = sig or pending_sig
+                                    if eff_sig:
+                                        call_obj["extra_content"] = {"google": {"thought_signature": eff_sig}}
+                                    pending_sig = None
+                                    emit_delta(st, {"tool_calls": [call_obj]})
+                                    emitted_any = True
+                                    tool_index += 1
+                            um = data.get("usageMetadata") or {}
+                            if um and not done_emitted:
+                                emit_usage(st, um)
+                                emitted_any = True
+                            fr = cand.get("finishReason")
+                            if fr and not done_emitted:
+                                fr_str = "stop" if fr == "STOP" else ("length" if fr == "MAX_TOKENS" else str(fr).lower())
+                                emit_delta(st, {}, finish=fr_str)
+                                emitted_any = True
+                                done_emitted = True
+                        append_sse(st, "data: [DONE]\n\n")
+                        return
+                except NativeFallback:
+                    raise
+                except httpx.HTTPError as exc:
+                    if emitted_any:
+                        emit_error(st, f"Stream error: {exc.__class__.__name__}")
+                        return
+                    last_status, last_text = 502, str(exc)
+                    continue
 
-    return StreamingResponse(relay(), media_type="text/event-stream", headers={
-        "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"
-    })
+        if emitted_any:
+            return
+        attempt += 1
+        auth_err = last_status in (401, 402, 403) or (last_status == 400 and is_bad_key(400, last_text))
+        if auth_err and attempt > 5:
+            emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
+            return
+        wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
+        emit_gateway_retry(st, attempt, wait_s, f"{last_status}: {extract_error(last_text, last_status)}")
+        await asyncio.sleep(wait_s)
 
 
-# ============ Reasoning/system directive ============
+async def consume_compat(stream_id: str, body: dict, candidates):
+    st = STREAM_STORE[stream_id]
+    attempt = 0
+    emitted_any = False
+    last_status, last_text = 502, "no keys"
+
+    while not st.get("cancelled"):
+        keys = gemini_pool.order()
+        if not keys:
+            emit_error(st, "No Gemini API keys configured.")
+            return
+        any_success = False
+
+        for candidate in candidates:
+            if st.get("cancelled"):
+                return
+            b = dict(body)
+            b["model"] = candidate
+            b["stream"] = True
+            candidate_not_found = False
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                for key in keys:
+                    if st.get("cancelled"):
+                        return
+                    try:
+                        async with client.stream("POST", f"{GEMINI_BASE}/chat/completions",
+                            json=b, headers=upstream_headers(key, True)) as resp:
+                            if resp.status_code >= 400:
+                                text = (await resp.aread()).decode("utf-8", "ignore")
+                                last_status, last_text = resp.status_code, text
+                                if resp.status_code == 404:
+                                    candidate_not_found = True
+                                    break
+                                if is_bad_key(resp.status_code, text) or resp.status_code in (429, 500, 502, 503, 504):
+                                    continue
+                                emit_error(st, f"{resp.status_code}: {extract_error(text, resp.status_code)}")
+                                return
+                            any_success = True
+                            buf = ""
+                            async for chunk in resp.aiter_bytes():
+                                if st.get("cancelled"):
+                                    return
+                                if not chunk:
+                                    continue
+                                emitted_any = True
+                                buf += chunk.decode("utf-8", "ignore")
+                                while "\n\n" in buf:
+                                    event, buf = buf.split("\n\n", 1)
+                                    if event.strip():
+                                        append_sse(st, event + "\n\n")
+                            if buf.strip():
+                                append_sse(st, buf + "\n\n")
+                            return
+                    except httpx.HTTPError as exc:
+                        if emitted_any:
+                            emit_error(st, f"Stream error: {exc.__class__.__name__}")
+                            return
+                        last_status, last_text = 502, str(exc)
+                        continue
+            if candidate_not_found:
+                continue
+
+        if emitted_any:
+            return
+        if not any_success and last_status == 404:
+            emit_error(st, f"404: {extract_error(last_text, 404)}")
+            return
+        attempt += 1
+        auth_err = last_status in (401, 402, 403) or (last_status == 400 and is_bad_key(400, last_text))
+        if auth_err and attempt > 5:
+            emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
+            return
+        wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
+        emit_gateway_retry(st, attempt, wait_s, f"{last_status}: {extract_error(last_text, last_status)}")
+        await asyncio.sleep(wait_s)
+
+
+async def run_chat_worker(stream_id: str, body: dict, primary: str, candidates):
+    st = STREAM_STORE.get(stream_id)
+    if not st:
+        return
+    try:
+        if supports_thinking(primary):
+            try:
+                await consume_native(stream_id, body)
+                return
+            except NativeFallback as nf:
+                if st["chunks"]:
+                    emit_error(st, f"{nf.status}: {extract_error(nf.text, nf.status)}")
+                    return
+        await consume_compat(stream_id, body, candidates)
+    except asyncio.CancelledError:
+        st["cancelled"] = True
+    except Exception as exc:
+        if not st["chunks"]:
+            emit_error(st, f"{exc.__class__.__name__}: {exc}")
+    finally:
+        if not st.get("saw_done"):
+            append_sse(st, "data: [DONE]\n\n")
+        st["done"] = True
+        st["event"].set()
+
+
+# ============ Request preprocessing ============
 def process_reasoning_and_sandbox(body):
     effort = body.pop("reasoning_effort", None)
     if effort in ("low", "medium", "high", "minimal", "disabled"):
@@ -499,24 +717,10 @@ def process_reasoning_and_sandbox(body):
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
-        calls = message.get("tool_calls")
-        if calls and isinstance(calls[0], dict) and not calls[0].get("extra_content"):
-            calls[0]["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+        for tc in message.get("tool_calls") or []:
+            if isinstance(tc, dict) and not tc.get("extra_content"):
+                tc["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
     return body
-
-
-def extract_error(text: str, status: int):
-    try:
-        payload = json.loads(text)
-        if isinstance(payload, list) and payload:
-            payload = payload[0]
-        if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
-            return payload["error"].get("message") or text[:400]
-        if isinstance(payload, dict) and isinstance(payload.get("error"), str):
-            return payload["error"]
-    except Exception:
-        pass
-    return (text or f"upstream returned {status}")[:400]
 
 
 def compact_context(body: dict, max_messages: int = 35):
@@ -532,6 +736,7 @@ def compact_context(body: dict, max_messages: int = 35):
     return body
 
 
+# ============ Endpoints ============
 @app.get("/")
 @app.get("/health")
 @app.get("/healthz")
@@ -634,7 +839,6 @@ async def web_search(request: Request):
     return error_response(message, status, "api_error", "search_error")
 
 
-# ============ Sandbox ============
 def _truncate_output(output: str) -> str:
     if SANDBOX_MAX_OUTPUT > 0 and len(output) > SANDBOX_MAX_OUTPUT:
         return output[:SANDBOX_MAX_OUTPUT] + f"\n... [output truncated at {SANDBOX_MAX_OUTPUT} bytes]"
@@ -657,6 +861,17 @@ def _snapshot_dirs():
         except Exception:
             pass
     return snap
+
+
+def _guess_mime(ext: str) -> str:
+    ext = (ext or "").lower()
+    return {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+        ".csv": "text/csv", ".txt": "text/plain", ".json": "application/json",
+        ".pdf": "application/pdf", ".html": "text/html",
+        ".mp3": "audio/mpeg", ".mp4": "video/mp4",
+    }.get(ext, "application/octet-stream")
 
 
 def _collect_new_files(snap_before):
@@ -700,17 +915,6 @@ def _collect_new_files(snap_before):
         except Exception:
             continue
     return collected
-
-
-def _guess_mime(ext: str) -> str:
-    ext = (ext or "").lower()
-    return {
-        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
-        ".csv": "text/csv", ".txt": "text/plain", ".json": "application/json",
-        ".pdf": "application/pdf", ".html": "text/html",
-        ".mp3": "audio/mpeg", ".mp4": "video/mp4",
-    }.get(ext, "application/octet-stream")
 
 
 def _run_bash_subprocess(command: str, timeout: int):
@@ -800,109 +1004,7 @@ async def chat_page():
     return FileResponse(path)
 
 
-# ============ OpenAI-compat (fallback path) ============
-async def json_chat(url: str, body: dict, keys):
-    last_status = 502
-    last_message = "no keys available"
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        for key in keys:
-            for attempt in range(3):
-                try:
-                    resp = await client.post(url, json=body, headers=upstream_headers(key))
-                except httpx.HTTPError as exc:
-                    last_status = 502
-                    last_message = f"upstream connection failed: {exc.__class__.__name__}"
-                    await asyncio.sleep(1.5 * (attempt + 1))
-                    continue
-                if is_bad_key(resp.status_code, resp.text):
-                    last_status = 401 if resp.status_code == 400 else resp.status_code
-                    last_message = extract_error(resp.text, resp.status_code)
-                    break
-                if resp.status_code >= 500:
-                    last_status = resp.status_code
-                    last_message = extract_error(resp.text, resp.status_code)
-                    await asyncio.sleep(2.0 * (attempt + 1))
-                    continue
-                if resp.status_code >= 400:
-                    return error_response(extract_error(resp.text, resp.status_code),
-                                          resp.status_code, "api_error", "upstream_error")
-                return Response(content=resp.content, status_code=resp.status_code,
-                                media_type=resp.headers.get("content-type", "application/json"))
-    status = last_status if last_status in RETRY_STATUS else 502
-    return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
-
-
-async def stream_chat(url: str, body: dict, keys, stream_id: str = None):
-    client = httpx.AsyncClient(timeout=TIMEOUT)
-    upstream = None
-    last_status = 502
-    last_message = "no keys available"
-    for key in keys:
-        for attempt in range(2):
-            try:
-                request = client.build_request("POST", url, json=body, headers=upstream_headers(key, True))
-                resp = await client.send(request, stream=True)
-            except httpx.HTTPError as exc:
-                last_status = 502
-                last_message = f"upstream connection failed: {exc.__class__.__name__}"
-                await asyncio.sleep(1.0)
-                continue
-            if resp.status_code >= 400:
-                try:
-                    text = (await resp.aread()).decode("utf-8", "ignore")
-                except Exception:
-                    text = ""
-                if is_bad_key(resp.status_code, text) or resp.status_code >= 500:
-                    last_status = 401 if resp.status_code == 400 else resp.status_code
-                    last_message = extract_error(text, resp.status_code)
-                    await resp.aclose()
-                    await asyncio.sleep(1.5)
-                    break
-                await resp.aclose()
-                await client.aclose()
-                return error_response(extract_error(text, resp.status_code),
-                                      resp.status_code, "api_error", "upstream_error")
-            upstream = resp
-            break
-        if upstream:
-            break
-
-    if upstream is None:
-        await client.aclose()
-        status = last_status if last_status in RETRY_STATUS else 502
-        return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
-
-    st = register_stream(stream_id) if stream_id else None
-
-    async def relay():
-        try:
-            async for chunk in upstream.aiter_bytes():
-                if chunk:
-                    if st: st["chunks"].append(chunk); st["event"].set()
-                    yield chunk
-        except httpx.HTTPError as exc:
-            err = {"error": {"message": f"upstream stream broken: {exc.__class__.__name__}", "type": "api_error"}}
-            chunk = f"\n\ndata: {json.dumps(err)}\n\n".encode()
-            if st: st["chunks"].append(chunk); st["event"].set()
-            yield chunk
-        finally:
-            if st: st["done"] = True; st["event"].set()
-            try: await upstream.aclose()
-            except Exception: pass
-            await client.aclose()
-
-    return StreamingResponse(relay(), status_code=200, media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
-
-
-async def unhandled_exception_handler(request: Request, exc: Exception):
-    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
-                          500, "api_error", "gateway_error")
-
-
-app.add_exception_handler(Exception, unhandled_exception_handler)
-
-
+# ============ Multimodal normalization ============
 def _part_text(part):
     for key in ("text", "input_text", "content", "summary"):
         value = part.get(key)
@@ -922,13 +1024,6 @@ def _part_url(part, depth: int = 0):
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
-
-
-def _mime_of(url):
-    if not url.startswith("data:"):
-        return ""
-    head = url[5:].split(",", 1)[0]
-    return head.split(";", 1)[0].strip().lower()
 
 
 def _part_name(part, depth: int = 0):
@@ -990,6 +1085,61 @@ def normalize_multimodal(body):
     return body
 
 
+async def multipart_body(request: Request):
+    form = await request.form()
+    fields, uploads = {}, []
+    for key, value in form.multi_items():
+        if hasattr(value, "read"):
+            uploads.append((str(key), value))
+        else:
+            fields[str(key)] = value if isinstance(value, str) else str(value)
+    messages = []
+    raw_messages = fields.get("messages")
+    if raw_messages:
+        try:
+            parsed = json.loads(raw_messages)
+            if isinstance(parsed, dict):
+                parsed = parsed.get("messages") or []
+            if isinstance(parsed, list):
+                messages = [m for m in parsed if isinstance(m, dict)]
+        except Exception:
+            messages = []
+    attachments = []
+    for key, upload in uploads:
+        try:
+            data = await upload.read()
+        except Exception:
+            continue
+        if not data:
+            continue
+        name = getattr(upload, "filename", "") or key or "file"
+        if MAX_INLINE_FILE_BYTES > 0 and len(data) > MAX_INLINE_FILE_BYTES:
+            continue
+        mime = (getattr(upload, "content_type", "") or "").strip() or "application/octet-stream"
+        encoded = base64.b64encode(data).decode("ascii")
+        attachments.append({
+            "type": "file",
+            "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"},
+        })
+    if attachments:
+        messages.append({"role": "user", "content": attachments})
+    prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
+    if not raw_messages and prompt:
+        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+    if not messages:
+        messages = [{"role": "user", "content": [{"type": "text", "text": ""}]}]
+    body = {"model": str(fields.get("model") or ""), "messages": messages}
+    if str(fields.get("stream", "")).strip().lower() in ("1", "true", "yes"):
+        body["stream"] = True
+    for key in ("temperature", "top_p", "max_tokens", "reasoning_effort"):
+        if key in fields:
+            try:
+                body[key] = json.loads(fields[key])
+            except Exception:
+                body[key] = fields[key]
+    return body
+
+
 async def read_chat_body(request: Request):
     try:
         raw = await request.body()
@@ -997,16 +1147,55 @@ async def read_chat_body(request: Request):
         return None, error_response(f"Failed to read body: {exc.__class__.__name__}", 400)
     if MAX_BODY_BYTES > 0 and len(raw) > MAX_BODY_BYTES:
         return None, error_response("Payload too large", 413)
-    try:
-        body = json.loads(raw.decode("utf-8", "ignore"))
-    except Exception:
-        return None, error_response("Invalid JSON body", 400)
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        try:
+            body = await multipart_body(request)
+        except Exception as exc:
+            return None, error_response(f"Failed to parse multipart: {exc.__class__.__name__}", 400)
+    else:
+        try:
+            body = json.loads(raw.decode("utf-8", "ignore"))
+        except Exception:
+            return None, error_response("Invalid JSON body", 400)
     if not isinstance(body, dict):
         return None, error_response("JSON body must be an object", 400)
     body = normalize_multimodal(body)
     body = compact_context(body)
     body = process_reasoning_and_sandbox(body) or body
     return body, None
+
+
+# ============ Chat endpoints ============
+async def json_chat(url: str, body: dict, keys):
+    last_status = 502
+    last_message = "no keys available"
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        for key in keys:
+            for attempt in range(3):
+                try:
+                    resp = await client.post(url, json=body, headers=upstream_headers(key))
+                except httpx.HTTPError as exc:
+                    last_status = 502
+                    last_message = f"upstream connection failed: {exc.__class__.__name__}"
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                if is_bad_key(resp.status_code, resp.text):
+                    last_status = 401 if resp.status_code == 400 else resp.status_code
+                    last_message = extract_error(resp.text, resp.status_code)
+                    break
+                if resp.status_code >= 500 or resp.status_code == 429:
+                    last_status = resp.status_code
+                    last_message = extract_error(resp.text, resp.status_code)
+                    await asyncio.sleep(2.0 * (attempt + 1))
+                    continue
+                if resp.status_code >= 400:
+                    return error_response(extract_error(resp.text, resp.status_code),
+                                          resp.status_code, "api_error", "upstream_error")
+                return Response(content=resp.content, status_code=resp.status_code,
+                                media_type=resp.headers.get("content-type", "application/json"))
+    status = last_status if last_status in RETRY_STATUS else 502
+    return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
 
 async def chat_handler(request: Request):
@@ -1017,19 +1206,23 @@ async def chat_handler(request: Request):
     if failure is not None:
         return failure
 
-    stream_id = request.headers.get("x-stream-id") or body.get("stream_id")
+    if not gemini_pool.keys:
+        gemini_pool.refresh()
+    if not gemini_pool.keys:
+        return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
+
+    stream = body.get("stream") is True
     model = str(body.get("model") or "")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
-    stream = body.get("stream") is True
 
-    # If reasoning is requested and we have keys, use native path for the primary
-    effort = body.get("reasoning_effort")
-    if stream and effort and supports_thinking(primary):
-        keys = gemini_pool.order()
-        if not keys:
-            return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
-        return await native_stream_chat(body, keys, stream_id=stream_id)
+    if stream:
+        stream_id = request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex
+        st, created = register_stream(stream_id)
+        if created:
+            task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates))
+            STREAM_TASKS[stream_id] = task
+        return stream_attach_response(stream_id, from_=0)
 
     url = f"{GEMINI_BASE}/chat/completions"
     first_failure = last_failure = None
@@ -1038,18 +1231,14 @@ async def chat_handler(request: Request):
         if not keys:
             return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
         body["model"] = candidate
-        if stream:
-            result = await stream_chat(url, body, keys, stream_id=stream_id)
-        else:
-            result = await json_chat(url, body, keys)
-        if not is_upstream_failure(result) and not is_model_not_found(result):
+        result = await json_chat(url, body, keys)
+        status = getattr(result, "status_code", 200)
+        if status != 404 and status not in RETRY_STATUS and status < 500:
             return result
         if first_failure is None:
             first_failure = result
         last_failure = result
-    if first_failure is not None and is_model_not_found(last_failure):
-        return first_failure
-    return last_failure or error_response("No upstream response.", 502, "api_error", "upstream_error")
+    return first_failure or last_failure or error_response("No upstream response.", 502, "api_error", "upstream_error")
 
 
 async def fetch_gemini_models(client: httpx.AsyncClient):
@@ -1104,18 +1293,23 @@ async def models_handler(request: Request):
     return JSONResponse(content={"object": "list", "data": data})
 
 
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
+                          500, "api_error", "gateway_error")
+
+
+app.add_exception_handler(Exception, unhandled_exception_handler)
+
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])
 app.add_api_route("/models", models_handler, methods=["GET"])
-
 
 try:
     import anthropic_compat
     anthropic_compat.register(app, chat_handler)
 except Exception as _anthropic_exc:
     print("[anthropic_compat] disabled:", _anthropic_exc)
-
 
 if __name__ == "__main__":
     import uvicorn
