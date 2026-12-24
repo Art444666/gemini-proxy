@@ -5,18 +5,17 @@ import time
 import json
 import uuid
 import asyncio
-import io
+import pathlib
 import sys
-import traceback
 import subprocess
 import tempfile
-import contextlib
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_NATIVE_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_FALLBACK_MODELS = [
     m.strip()
@@ -28,14 +27,18 @@ TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
 GENERATED_FILES_STORE = {}
+STREAM_STORE = {}
+STREAM_TTL = int(os.getenv("STREAM_TTL", "") or 600)
 
-# Sandbox config
 SANDBOX_TIMEOUT = int(os.getenv("SANDBOX_TIMEOUT", "") or 30)
 SANDBOX_MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "") or 100_000)
 SANDBOX_CWD = os.getenv("SANDBOX_CWD", "") or "/tmp"
+SANDBOX_MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "") or 6)
+SANDBOX_SCAN_DIRS = [d for d in (os.getenv("SANDBOX_SCAN_DIRS", "") or SANDBOX_CWD).split(",") if d.strip()]
 
 MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
 MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
+
 TEXT_PART_TYPES = {"text", "input_text", "output_text", "summary_text"}
 IMAGE_PART_TYPES = {"image_url", "input_image", "image", "image_base64", "input_image_url"}
 FILE_PART_TYPES = {
@@ -73,10 +76,7 @@ class KeyPool:
                 if key not in keys:
                     keys.append(key)
         self.keys = keys
-        if self.keys:
-            self.cursor %= len(self.keys)
-        else:
-            self.cursor = 0
+        self.cursor %= len(self.keys) if self.keys else 1
 
     def order(self):
         if not self.keys:
@@ -107,10 +107,8 @@ def auth_token(request: Request) -> str:
 
 def error_response(message: str, status: int, etype: str = "invalid_request_error",
                    code: str = None, param: str = None):
-    return JSONResponse(
-        status_code=status,
-        content={"error": {"message": message, "type": etype, "param": param, "code": code}},
-    )
+    return JSONResponse(status_code=status,
+        content={"error": {"message": message, "type": etype, "param": param, "code": code}})
 
 
 def guard(request: Request):
@@ -133,7 +131,7 @@ def upstream_headers(key: str, stream: bool = False):
 
 
 def gemini_model(model: str) -> str:
-    name = model.strip()
+    name = (model or "").strip()
     low = name.lower()
     for prefix in ("models/", "google/", "gemini/"):
         if low.startswith(prefix) and not low.startswith("gemini-"):
@@ -154,16 +152,311 @@ def is_model_not_found(result) -> bool:
     return getattr(result, "status_code", 200) == 404
 
 
+def supports_thinking(model: str) -> bool:
+    return model.lower().startswith(("gemini-2.5", "gemini-2-5", "gemini-3", "gemini-3-"))
+
+
+# ============ Stream store ============
+def register_stream(stream_id: str):
+    if not stream_id:
+        return None
+    if len(STREAM_STORE) > 500:
+        cutoff = time.time() - STREAM_TTL
+        for sid in [k for k, v in STREAM_STORE.items() if v["done"] and v["created"] < cutoff]:
+            STREAM_STORE.pop(sid, None)
+    st = {"chunks": [], "done": False, "status": 200, "error": None,
+          "event": asyncio.Event(), "created": time.time()}
+    STREAM_STORE[stream_id] = st
+    return st
+
+
+@app.get("/stream/attach/{stream_id}")
+async def stream_attach(stream_id: str, from_: int = 0):
+    st = STREAM_STORE.get(stream_id)
+    if not st:
+        return error_response("Stream not found or expired.", 404, "api_error", "stream_not_found")
+
+    async def gen():
+        cursor = max(0, int(from_))
+        while True:
+            chunks = st["chunks"]
+            while cursor < len(chunks):
+                yield chunks[cursor]
+                cursor += 1
+            if st["done"]:
+                break
+            st["event"].clear()
+            try:
+                await asyncio.wait_for(st["event"].wait(), timeout=25)
+            except asyncio.TimeoutError:
+                yield b": ping\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+@app.get("/stream/status/{stream_id}")
+async def stream_status(stream_id: str):
+    st = STREAM_STORE.get(stream_id)
+    if not st:
+        return error_response("Stream not found.", 404, "api_error", "stream_not_found")
+    return {"done": st["done"], "chunks": len(st["chunks"]), "created": st["created"]}
+
+
+# ============ Native Gemini conversion ============
+def _data_url_to_inline(url: str):
+    if not url.startswith("data:"):
+        return None
+    try:
+        head, b64 = url[5:].split(";base64,", 1)
+        mime = head.split(";", 1)[0].strip().lower() or "application/octet-stream"
+        return {"inlineData": {"mimeType": mime, "data": b64}}
+    except Exception:
+        return None
+
+
+def _convert_user_content(content):
+    if isinstance(content, str):
+        return [{"text": content}]
+    if not isinstance(content, list):
+        return [{"text": str(content)}]
+    parts = []
+    for p in content:
+        if isinstance(p, str):
+            parts.append({"text": p})
+            continue
+        if not isinstance(p, dict):
+            continue
+        kind = str(p.get("type") or "").lower()
+        if kind in ("text", "input_text", "output_text"):
+            t = p.get("text") or p.get("input_text") or ""
+            if t:
+                parts.append({"text": t})
+            continue
+        url = None
+        if kind in ("image_url", "input_image"):
+            iu = p.get("image_url")
+            if isinstance(iu, dict):
+                url = iu.get("url")
+            elif isinstance(iu, str):
+                url = iu
+            if not url:
+                url = p.get("url") or p.get("image") or p.get("image_base64")
+        elif kind in ("file", "input_file", "file_data"):
+            f = p.get("file") or p
+            if isinstance(f, dict):
+                url = f.get("file_data") or f.get("url") or f.get("file_url")
+        else:
+            url = p.get("url") or p.get("data")
+        if url:
+            inline = _data_url_to_inline(url)
+            if inline:
+                parts.append(inline)
+            elif url.startswith(("http://", "https://")):
+                parts.append({"fileData": {"fileUri": url, "mimeType": "application/octet-stream"}})
+    return parts or [{"text": ""}]
+
+
+def convert_to_native(body: dict):
+    model = gemini_model(body.get("model") or "")
+    messages = body.get("messages") or []
+    tools = body.get("tools") or []
+    effort = body.get("reasoning_effort")
+
+    contents = []
+    system_text = ""
+    tool_name_by_id = {}
+    for m in messages:
+        if m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                if tc.get("id") and fn.get("name"):
+                    tool_name_by_id[tc["id"]] = fn["name"]
+
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            c = m.get("content")
+            system_text += (c if isinstance(c, str) else "") + "\n\n"
+            continue
+        if role == "user":
+            contents.append({"role": "user", "parts": _convert_user_content(m.get("content"))})
+        elif role == "assistant":
+            parts = []
+            c = m.get("content")
+            if isinstance(c, str) and c:
+                parts.append({"text": c})
+            elif isinstance(c, list):
+                for p in c:
+                    if isinstance(p, dict) and p.get("text"):
+                        parts.append({"text": p["text"]})
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                parts.append({"functionCall": {"name": fn.get("name", ""), "args": args}})
+            if parts:
+                contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            name = m.get("name") or tool_name_by_id.get(m.get("tool_call_id") or "") or "tool"
+            content = m.get("content")
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False) if content is not None else ""
+            contents.append({
+                "role": "user",
+                "parts": [{"functionResponse": {"name": name, "response": {"content": content}}}]
+            })
+
+    gemini_tools = None
+    decls = []
+    for t in tools:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if not fn or not fn.get("name"):
+            continue
+        decls.append({
+            "name": fn["name"],
+            "description": fn.get("description", "") or "",
+            "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+        })
+    if decls:
+        gemini_tools = [{"functionDeclarations": decls}]
+
+    thinking_cfg = {"includeThoughts": True}
+    if effort == "low":
+        thinking_cfg["thinkingBudget"] = 1024
+    elif effort == "medium":
+        thinking_cfg["thinkingBudget"] = 4096
+    elif effort == "high":
+        thinking_cfg["thinkingBudget"] = 16384
+    elif effort == "disabled":
+        thinking_cfg["thinkingBudget"] = 0
+
+    gen_cfg = {"thinkingConfig": thinking_cfg}
+    for src, dst in (("temperature", "temperature"), ("top_p", "topP"), ("max_tokens", "maxOutputTokens")):
+        v = body.get(src)
+        if v is not None:
+            gen_cfg[dst] = v
+
+    native = {"contents": contents, "generationConfig": gen_cfg}
+    if system_text.strip():
+        native["systemInstruction"] = {"parts": [{"text": system_text.strip()}]}
+    if gemini_tools:
+        native["tools"] = gemini_tools
+    return model, native
+
+
+def _emit_openai_chunk(delta: dict, finish: str = None):
+    obj = {"choices": [{"delta": delta, "index": 0}]}
+    if finish:
+        obj["choices"][0]["finish_reason"] = finish
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+
+
+async def native_stream_chat(body: dict, keys, stream_id: str = None):
+    model, native = convert_to_native(body)
+    url = f"{GEMINI_NATIVE_BASE}/models/{model}:streamGenerateContent?alt=sse"
+    st = register_stream(stream_id) if stream_id else None
+
+    async def relay():
+        client = httpx.AsyncClient(timeout=TIMEOUT)
+        done_emitted = False
+        try:
+            for key in keys:
+                async with client.stream("POST", url, json=native,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"}) as resp:
+                    if resp.status_code >= 400:
+                        text = (await resp.aread()).decode("utf-8", "ignore")
+                        err = {"error": {"message": extract_error(text, resp.status_code),
+                                         "type": "api_error", "code": "upstream_error"}}
+                        chunk = f"data: {json.dumps(err)}\n\n".encode()
+                        if st: st["chunks"].append(chunk); st["event"].set()
+                        yield chunk
+                        if is_bad_key(resp.status_code, text) or resp.status_code >= 500:
+                            continue
+                        return
+                    tool_index = 0
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        payload = line[6:].strip()
+                        if not payload or payload == "[DONE]":
+                            continue
+                        try:
+                            data = json.loads(payload)
+                        except Exception:
+                            continue
+                        candidates = data.get("candidates") or []
+                        if not candidates:
+                            continue
+                        cand = candidates[0]
+                        parts = (cand.get("content") or {}).get("parts") or []
+                        for part in parts:
+                            if part.get("thought") and part.get("text"):
+                                chunk = _emit_openai_chunk({"reasoning_content": part["text"]})
+                                if st: st["chunks"].append(chunk); st["event"].set()
+                                yield chunk
+                            elif part.get("text"):
+                                chunk = _emit_openai_chunk({"content": part["text"]})
+                                if st: st["chunks"].append(chunk); st["event"].set()
+                                yield chunk
+                            elif part.get("functionCall"):
+                                fc = part["functionCall"]
+                                tid = f"call_{uuid.uuid4().hex[:12]}"
+                                args_str = json.dumps(fc.get("args") or {}, ensure_ascii=False)
+                                delta = {"tool_calls": [{
+                                    "index": tool_index, "id": tid, "type": "function",
+                                    "function": {"name": fc.get("name", ""), "arguments": args_str}
+                                }]}
+                                chunk = _emit_openai_chunk(delta)
+                                if st: st["chunks"].append(chunk); st["event"].set()
+                                yield chunk
+                                tool_index += 1
+                        um = data.get("usageMetadata") or {}
+                        if um and not done_emitted:
+                            usage_chunk = {
+                                "choices": [{"delta": {}, "finish_reason": None, "index": 0}],
+                                "usage": {
+                                    "prompt_tokens": um.get("promptTokenCount", 0),
+                                    "completion_tokens": um.get("candidatesTokenCount", 0),
+                                    "total_tokens": um.get("totalTokenCount", 0),
+                                }
+                            }
+                            chunk = f"data: {json.dumps(usage_chunk)}\n\n".encode()
+                            if st: st["chunks"].append(chunk); st["event"].set()
+                            yield chunk
+                        fr = cand.get("finishReason")
+                        if fr:
+                            finish = "stop" if fr == "STOP" else fr.lower()
+                            chunk = _emit_openai_chunk({}, finish=finish)
+                            if st: st["chunks"].append(chunk); st["event"].set()
+                            yield chunk
+                            done_emitted = True
+                    end_chunk = b"data: [DONE]\n\n"
+                    if st: st["chunks"].append(end_chunk); st["event"].set()
+                    yield end_chunk
+                    return
+            # all keys failed
+            err = {"error": {"message": "all keys failed", "type": "api_error", "code": "no_keys"}}
+            chunk = f"data: {json.dumps(err)}\n\n".encode()
+            if st: st["chunks"].append(chunk); st["event"].set()
+            yield chunk
+        finally:
+            await client.aclose()
+            if st: st["done"] = True; st["event"].set()
+
+    return StreamingResponse(relay(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"
+    })
+
+
+# ============ Reasoning/system directive ============
 def process_reasoning_and_sandbox(body):
-    """
-    Согласование с фронтом:
-    - reasoning_effort — стандартное OpenAI-поле, Gemini OpenAI-compat его понимает.
-      НЕ заворачиваем в extra_body (это SDK-концепт, в raw HTTP ломает запрос).
-    - Директиву про песочницу/поиск добавляем только если фронт реально передал
-      соответствующий tool. Не форсим code_interpreter.
-    """
     effort = body.pop("reasoning_effort", None)
-    if effort in ("low", "medium", "high", "minimal"):
+    if effort in ("low", "medium", "high", "minimal", "disabled"):
         body["reasoning_effort"] = effort
 
     messages = body.get("messages")
@@ -171,33 +464,21 @@ def process_reasoning_and_sandbox(body):
         return body
 
     tools = body.get("tools") if isinstance(body.get("tools"), list) else []
-    tool_names, has_native_code = set(), False
-    for t in tools:
-        if not isinstance(t, dict):
-            continue
-        tt = str(t.get("type") or "").lower()
-        if tt in ("code_interpreter", "code_execution") or "code_execution" in t:
-            has_native_code = True
-        fn = t.get("function")
-        if isinstance(fn, dict) and fn.get("name"):
-            tool_names.add(str(fn["name"]))
-
-    has_sandbox = has_native_code or bool(tool_names & {"run_bash", "run_python", "run_code", "bash", "python"})
+    tool_names = {str((t or {}).get("function", {}).get("name", "")) for t in tools if isinstance(t, dict)}
+    has_sandbox = bool(tool_names & {"run_bash", "run_python", "bash", "python"})
     has_search = "web_search" in tool_names
 
     directive_parts = []
     if has_sandbox:
-        sandbox_tool = next((n for n in ("run_bash", "run_python", "run_code", "bash", "python") if n in tool_names), "run_bash")
         directive_parts.append(
-            f"[Mandatory Execution Directive]: You have a sandbox tool named '{sandbox_tool}'. "
+            "[Mandatory Execution Directive]: You have a sandbox tool named 'run_bash'. "
             "Always call it to execute and verify code before answering — never guess results of calculations. "
-            "Each call is a fresh process; state does not persist between calls."
+            "Each call is a fresh subprocess; state does not persist."
         )
     if has_search:
         directive_parts.append(
-            "For anything time-sensitive (news, versions, prices, dates, releases) call web_search first and cite source URLs."
+            "For anything time-sensitive (news, versions, prices, dates) call web_search first and cite source URLs."
         )
-
     if directive_parts:
         directive = " ".join(directive_parts)
         has_system = False
@@ -221,7 +502,6 @@ def process_reasoning_and_sandbox(body):
         calls = message.get("tool_calls")
         if calls and isinstance(calls[0], dict) and not calls[0].get("extra_content"):
             calls[0]["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
-
     return body
 
 
@@ -243,10 +523,8 @@ def compact_context(body: dict, max_messages: int = 35):
     messages = body.get("messages")
     if not isinstance(messages, list) or len(messages) <= max_messages:
         return body
-
     system_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
     other_messages = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
-
     if len(other_messages) > max_messages:
         recent = other_messages[-max_messages:]
         summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older messages were compacted."}
@@ -264,7 +542,10 @@ async def health():
         "default_model": GEMINI_DEFAULT_MODEL,
         "sandbox": True,
         "local_sandbox": True,
+        "native_thinking": True,
+        "stream_attach": True,
         "stored_files": len(GENERATED_FILES_STORE),
+        "active_streams": len([s for s in STREAM_STORE.values() if not s["done"]]),
     }
 
 
@@ -278,28 +559,28 @@ async def create_artifact_file(request: Request):
         filename = data.get("filename", "artifact.txt")
         content = data.get("content", "")
         file_id = uuid.uuid4().hex
-        GENERATED_FILES_STORE[file_id] = {"filename": filename, "content": content}
-        return {
-            "file_id": file_id,
-            "filename": filename,
-            "download_url": f"/files/download/{file_id}",
-        }
+        GENERATED_FILES_STORE[file_id] = {"filename": filename, "content": content, "is_binary": False}
+        return {"file_id": file_id, "filename": filename, "download_url": f"/files/download/{file_id}"}
     except Exception as exc:
         return error_response(f"Failed to create file: {str(exc)}", 400)
 
 
 @app.get("/files/download/{file_id}")
 async def download_artifact_file(file_id: str):
-    file_info = GENERATED_FILES_STORE.get(file_id)
-    if not file_info:
+    info = GENERATED_FILES_STORE.get(file_id)
+    if not info:
         return error_response("File not found or expired.", 404, "api_error", "file_not_found")
-    return Response(
-        content=file_info["content"].encode("utf-8"),
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{file_info['filename']}"
-        },
-    )
+    if info.get("is_binary"):
+        try:
+            data = base64.b64decode(info["content"])
+        except Exception:
+            data = b""
+        mt = info.get("mime") or "application/octet-stream"
+        return Response(content=data, media_type=mt,
+            headers={"Content-Disposition": f"inline; filename*=UTF-8''{info['filename']}"})
+    return Response(content=(info["content"] or "").encode("utf-8"),
+        media_type=info.get("mime") or "text/plain; charset=utf-8",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{info['filename']}"})
 
 
 @app.post("/search")
@@ -315,7 +596,7 @@ async def web_search(request: Request):
         return error_response("query is required", 400)
 
     model = gemini_model(os.getenv("SEARCH_MODEL", ""))
-    url = f"{GEMINI_BASE.removesuffix('/openai')}/models/{model}:generateContent"
+    url = f"{GEMINI_NATIVE_BASE}/models/{model}:generateContent"
     today = time.strftime("%Y-%m-%d", time.gmtime())
     prompt = f"Today is {today}. Search the web and report newest reliable facts with dates. Query: {query}"
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}]}
@@ -353,18 +634,90 @@ async def web_search(request: Request):
     return error_response(message, status, "api_error", "search_error")
 
 
+# ============ Sandbox ============
 def _truncate_output(output: str) -> str:
     if SANDBOX_MAX_OUTPUT > 0 and len(output) > SANDBOX_MAX_OUTPUT:
         return output[:SANDBOX_MAX_OUTPUT] + f"\n... [output truncated at {SANDBOX_MAX_OUTPUT} bytes]"
     return output
 
 
+def _snapshot_dirs():
+    snap = {}
+    for d in SANDBOX_SCAN_DIRS:
+        try:
+            p = pathlib.Path(d)
+            if not p.is_dir():
+                continue
+            for f in p.rglob("*"):
+                try:
+                    if f.is_file():
+                        snap[str(f)] = f.stat().st_mtime
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return snap
+
+
+def _collect_new_files(snap_before):
+    collected = []
+    total = 0
+    for d in SANDBOX_SCAN_DIRS:
+        try:
+            p = pathlib.Path(d)
+            if not p.is_dir():
+                continue
+            for f in p.rglob("*"):
+                try:
+                    if not f.is_file():
+                        continue
+                    sp = str(f)
+                    mt = f.stat().st_mtime
+                    if sp in snap_before and mt <= snap_before[sp] + 0.05:
+                        continue
+                    size = f.stat().st_size
+                    if size == 0 or size > MAX_INLINE_FILE_BYTES:
+                        continue
+                    with open(f, "rb") as fh:
+                        data = fh.read()
+                    fid = uuid.uuid4().hex
+                    GENERATED_FILES_STORE[fid] = {
+                        "filename": f.name,
+                        "content": base64.b64encode(data).decode("ascii"),
+                        "is_binary": True,
+                        "mime": _guess_mime(f.suffix),
+                    }
+                    collected.append({
+                        "name": f.name, "size": size,
+                        "url": f"/files/download/{fid}",
+                        "mime": GENERATED_FILES_STORE[fid]["mime"],
+                    })
+                    total += 1
+                    if total >= SANDBOX_MAX_FILES:
+                        return collected
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return collected
+
+
+def _guess_mime(ext: str) -> str:
+    ext = (ext or "").lower()
+    return {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+        ".csv": "text/csv", ".txt": "text/plain", ".json": "application/json",
+        ".pdf": "application/pdf", ".html": "text/html",
+        ".mp3": "audio/mpeg", ".mp4": "video/mp4",
+    }.get(ext, "application/octet-stream")
+
+
 def _run_bash_subprocess(command: str, timeout: int):
     try:
         proc = subprocess.run(
-            ["bash", "-c", command],
-            capture_output=True, text=True, timeout=timeout,
-            cwd=SANDBOX_CWD if os.path.isdir(SANDBOX_CWD) else None,
+            ["bash", "-c", command], capture_output=True, text=True,
+            timeout=timeout, cwd=SANDBOX_CWD if os.path.isdir(SANDBOX_CWD) else None,
         )
     except subprocess.TimeoutExpired:
         return False, f"Command timed out after {timeout}s", 124
@@ -384,10 +737,7 @@ def _run_python_subprocess(code: str, timeout: int):
     except Exception as exc:
         return False, f"Could not write temp file: {exc}", 1
     try:
-        proc = subprocess.run(
-            [sys.executable, path],
-            capture_output=True, text=True, timeout=timeout,
-        )
+        proc = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=timeout)
         output = (proc.stdout or "") + (proc.stderr or "")
         return proc.returncode == 0, _truncate_output(output or "Executed successfully with no output."), proc.returncode
     except subprocess.TimeoutExpired:
@@ -403,7 +753,6 @@ def _run_python_subprocess(code: str, timeout: int):
 
 @app.post("/sandbox/run")
 async def sandbox_run(request: Request):
-    """'command' → bash -c, 'code'/'script' → python. Формат: {success, code, output}."""
     blocked = guard(request)
     if blocked is not None:
         return blocked
@@ -417,9 +766,10 @@ async def sandbox_run(request: Request):
     command = body.get("command")
     code = body.get("code") or body.get("script")
     if not command and not code:
-        return error_response("Provide 'command' (bash) or 'code' (python).", 400, "invalid_request_error", "no_code")
+        return error_response("Provide 'command' or 'code'.", 400, "invalid_request_error", "no_code")
 
     loop = asyncio.get_event_loop()
+    snap = _snapshot_dirs()
     try:
         if command:
             success, output, exit_code = await asyncio.wait_for(
@@ -434,10 +784,11 @@ async def sandbox_run(request: Request):
     except asyncio.TimeoutError:
         success, output, exit_code = False, f"Timed out after {SANDBOX_TIMEOUT}s", 124
 
+    files = _collect_new_files(snap)
     return JSONResponse({
-        "success": success,
-        "code": exit_code,
+        "success": success, "code": exit_code,
         "output": output or "Executed successfully with no output.",
+        "files": files,
     })
 
 
@@ -449,6 +800,7 @@ async def chat_page():
     return FileResponse(path)
 
 
+# ============ OpenAI-compat (fallback path) ============
 async def json_chat(url: str, body: dict, keys):
     last_status = 502
     last_message = "no keys available"
@@ -472,20 +824,15 @@ async def json_chat(url: str, body: dict, keys):
                     await asyncio.sleep(2.0 * (attempt + 1))
                     continue
                 if resp.status_code >= 400:
-                    return error_response(
-                        extract_error(resp.text, resp.status_code),
-                        resp.status_code, "api_error", "upstream_error",
-                    )
-                return Response(
-                    content=resp.content,
-                    status_code=resp.status_code,
-                    media_type=resp.headers.get("content-type", "application/json"),
-                )
+                    return error_response(extract_error(resp.text, resp.status_code),
+                                          resp.status_code, "api_error", "upstream_error")
+                return Response(content=resp.content, status_code=resp.status_code,
+                                media_type=resp.headers.get("content-type", "application/json"))
     status = last_status if last_status in RETRY_STATUS else 502
     return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
 
-async def stream_chat(url: str, body: dict, keys):
+async def stream_chat(url: str, body: dict, keys, stream_id: str = None):
     client = httpx.AsyncClient(timeout=TIMEOUT)
     upstream = None
     last_status = 502
@@ -513,10 +860,8 @@ async def stream_chat(url: str, body: dict, keys):
                     break
                 await resp.aclose()
                 await client.aclose()
-                return error_response(
-                    extract_error(text, resp.status_code),
-                    resp.status_code, "api_error", "upstream_error",
-                )
+                return error_response(extract_error(text, resp.status_code),
+                                      resp.status_code, "api_error", "upstream_error")
             upstream = resp
             break
         if upstream:
@@ -527,38 +872,32 @@ async def stream_chat(url: str, body: dict, keys):
         status = last_status if last_status in RETRY_STATUS else 502
         return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
+    st = register_stream(stream_id) if stream_id else None
+
     async def relay():
         try:
             async for chunk in upstream.aiter_bytes():
                 if chunk:
+                    if st: st["chunks"].append(chunk); st["event"].set()
                     yield chunk
         except httpx.HTTPError as exc:
-            error = {"error": {"message": f"upstream stream broken: {exc.__class__.__name__}", "type": "api_error"}}
-            yield f"\n\ndata: {json.dumps(error)}\n\n".encode()
+            err = {"error": {"message": f"upstream stream broken: {exc.__class__.__name__}", "type": "api_error"}}
+            chunk = f"\n\ndata: {json.dumps(err)}\n\n".encode()
+            if st: st["chunks"].append(chunk); st["event"].set()
+            yield chunk
         finally:
-            try:
-                await upstream.aclose()
-            except Exception:
-                pass
+            if st: st["done"] = True; st["event"].set()
+            try: await upstream.aclose()
+            except Exception: pass
             await client.aclose()
 
-    return StreamingResponse(
-        relay(),
-        status_code=200,
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return StreamingResponse(relay(), status_code=200, media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    return error_response(
-        f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
-        500, "api_error", "gateway_error",
-    )
+    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
+                          500, "api_error", "gateway_error")
 
 
 app.add_exception_handler(Exception, unhandled_exception_handler)
@@ -575,10 +914,8 @@ def _part_text(part):
 def _part_url(part, depth: int = 0):
     if depth > 8 or not isinstance(part, dict):
         return ""
-    for key in (
-        "image_url", "url", "file_url", "file_data", "file_data_url", "data",
-        "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio",
-    ):
+    for key in ("image_url", "url", "file_url", "file_data", "file_data_url", "data",
+                "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio"):
         value = part.get(key)
         if isinstance(value, dict):
             value = _part_url(value, depth + 1)
@@ -592,22 +929,6 @@ def _mime_of(url):
         return ""
     head = url[5:].split(",", 1)[0]
     return head.split(";", 1)[0].strip().lower()
-
-
-def _decode_text_data_url(url):
-    if not url.startswith("data:") or ";base64," not in url:
-        return ""
-    payload = url.split(";base64,", 1)[1]
-    try:
-        raw = base64.b64decode(payload + "===")
-    except Exception:
-        return ""
-    for encoding in ("utf-8", "cp1251", "latin-1"):
-        try:
-            return raw.decode(encoding)
-        except Exception:
-            continue
-    return ""
 
 
 def _part_name(part, depth: int = 0):
@@ -640,7 +961,6 @@ def normalize_multimodal(body):
             message["content"] = str(content)
             continue
         parts = []
-        notes = []
         for part in content:
             if isinstance(part, str):
                 parts.append({"type": "text", "text": part})
@@ -650,11 +970,6 @@ def normalize_multimodal(body):
             kind = str(part.get("type") or "").strip().lower().replace("-", "_")
             text = _part_text(part)
             url = _part_url(part)
-            mime = _mime_of(url)
-            name = _part_name(part) or kind or "file"
-            if kind == "input_audio" and isinstance(part.get("input_audio"), dict):
-                parts.append(part)
-                continue
             if kind in TEXT_PART_TYPES or (text and not url):
                 parts.append({"type": "text", "text": text})
                 continue
@@ -662,81 +977,16 @@ def normalize_multimodal(body):
                 parts.append({"type": "image_url", "image_url": {"url": url}})
                 continue
             if kind in FILE_PART_TYPES or url:
-                if not url:
-                    if text:
-                        parts.append({"type": "text", "text": text})
-                    else:
-                        notes.append(f"skipped attachment {name}: empty payload")
-                    continue
-                if mime.startswith(TEXTUAL_MIME):
-                    decoded = _decode_text_data_url(url)
-                    if decoded:
-                        parts.append({"type": "text", "text": f"--- {name} ---\n{decoded}"})
-                        continue
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+                if url:
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+                elif text:
+                    parts.append({"type": "text", "text": text})
                 continue
             if text:
                 parts.append({"type": "text", "text": text})
-        if notes:
-            parts.append({"type": "text", "text": "[gateway] " + "; ".join(notes)})
         if not parts:
             parts.append({"type": "text", "text": ""})
         message["content"] = parts
-    return body
-
-
-async def multipart_body(request: Request):
-    form = await request.form()
-    fields, uploads = {}, []
-    for key, value in form.multi_items():
-        if hasattr(value, "read"):
-            uploads.append((str(key), value))
-        else:
-            fields[str(key)] = value if isinstance(value, str) else str(value)
-    messages = []
-    raw_messages = fields.get("messages")
-    if raw_messages:
-        try:
-            parsed = json.loads(raw_messages)
-            if isinstance(parsed, dict):
-                parsed = parsed.get("messages") or []
-            if isinstance(parsed, list):
-                messages = [m for m in parsed if isinstance(m, dict)]
-        except Exception:
-            messages = []
-    attachments = []
-    for key, upload in uploads:
-        try:
-            data = await upload.read()
-        except Exception:
-            continue
-        if not data:
-            continue
-        name = getattr(upload, "filename", "") or key or "file"
-        if MAX_INLINE_FILE_BYTES > 0 and len(data) > MAX_INLINE_FILE_BYTES:
-            continue
-        mime = (getattr(upload, "content_type", "") or "").strip() or "application/octet-stream"
-        encoded = base64.b64encode(data).decode("ascii")
-        attachments.append({
-            "type": "file",
-            "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"},
-        })
-    if attachments:
-        messages.append({"role": "user", "content": attachments})
-    prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
-    if not raw_messages and prompt:
-        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
-    if not messages:
-        messages = [{"role": "user", "content": [{"type": "text", "text": ""}]}]
-    body = {"model": str(fields.get("model") or ""), "messages": messages}
-    if str(fields.get("stream", "")).strip().lower() in ("1", "true", "yes"):
-        body["stream"] = True
-    for key in ("temperature", "top_p", "max_tokens", "reasoning_effort"):
-        if key in fields:
-            try:
-                body[key] = json.loads(fields[key])
-            except Exception:
-                body[key] = fields[key]
     return body
 
 
@@ -747,17 +997,10 @@ async def read_chat_body(request: Request):
         return None, error_response(f"Failed to read body: {exc.__class__.__name__}", 400)
     if MAX_BODY_BYTES > 0 and len(raw) > MAX_BODY_BYTES:
         return None, error_response("Payload too large", 413)
-    ctype = (request.headers.get("content-type") or "").lower()
-    if "multipart/form-data" in ctype:
-        try:
-            body = await multipart_body(request)
-        except Exception as exc:
-            return None, error_response(f"Failed to parse multipart: {exc.__class__.__name__}", 400)
-    else:
-        try:
-            body = json.loads(raw.decode("utf-8", "ignore"))
-        except Exception:
-            return None, error_response("Invalid JSON body", 400)
+    try:
+        body = json.loads(raw.decode("utf-8", "ignore"))
+    except Exception:
+        return None, error_response("Invalid JSON body", 400)
     if not isinstance(body, dict):
         return None, error_response("JSON body must be an object", 400)
     body = normalize_multimodal(body)
@@ -773,20 +1016,30 @@ async def chat_handler(request: Request):
     body, failure = await read_chat_body(request)
     if failure is not None:
         return failure
+
+    stream_id = request.headers.get("x-stream-id") or body.get("stream_id")
     model = str(body.get("model") or "")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
-    url = f"{GEMINI_BASE}/chat/completions"
     stream = body.get("stream") is True
-    first_failure = None
-    last_failure = None
+
+    # If reasoning is requested and we have keys, use native path for the primary
+    effort = body.get("reasoning_effort")
+    if stream and effort and supports_thinking(primary):
+        keys = gemini_pool.order()
+        if not keys:
+            return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
+        return await native_stream_chat(body, keys, stream_id=stream_id)
+
+    url = f"{GEMINI_BASE}/chat/completions"
+    first_failure = last_failure = None
     for candidate in candidates:
         keys = gemini_pool.order()
         if not keys:
             return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
         body["model"] = candidate
         if stream:
-            result = await stream_chat(url, body, keys)
+            result = await stream_chat(url, body, keys, stream_id=stream_id)
         else:
             result = await json_chat(url, body, keys)
         if not is_upstream_failure(result) and not is_model_not_found(result):
@@ -803,11 +1056,8 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     models = []
     for key in gemini_pool.order():
         try:
-            resp = await client.get(
-                GEMINI_MODELS_URL,
-                params={"pageSize": 1000},
-                headers={"x-goog-api-key": key, "Accept": "application/json"},
-            )
+            resp = await client.get(GEMINI_MODELS_URL, params={"pageSize": 1000},
+                headers={"x-goog-api-key": key, "Accept": "application/json"})
         except httpx.HTTPError:
             continue
         if is_bad_key(resp.status_code, resp.text):
@@ -824,11 +1074,11 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
             methods = item.get("supportedGenerationMethods") or []
             if methods and "generateContent" not in methods:
                 continue
-            model_id = str(item.get("name") or "").strip()
-            if model_id.startswith("models/"):
-                model_id = model_id[7:]
-            if model_id:
-                models.append({"id": model_id, "created": 0, "owned_by": "google"})
+            mid = str(item.get("name") or "").strip()
+            if mid.startswith("models/"):
+                mid = mid[7:]
+            if mid:
+                models.append({"id": mid, "created": 0, "owned_by": "google"})
         if models:
             break
     if not models:
@@ -850,12 +1100,7 @@ async def models_handler(request: Request):
         if item["id"] in seen:
             continue
         seen.add(item["id"])
-        data.append({
-            "id": item["id"],
-            "object": "model",
-            "created": item["created"],
-            "owned_by": item["owned_by"],
-        })
+        data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"]})
     return JSONResponse(content={"object": "list", "data": data})
 
 
