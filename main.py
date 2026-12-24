@@ -513,6 +513,7 @@ async def consume_native(stream_id: str, body: dict):
                         tool_index = 0
                         pending_sig = None
                         done_emitted = False
+                        last_usage = None
                         async for line in resp.aiter_lines():
                             if st.get("cancelled"):
                                 return
