@@ -14,6 +14,7 @@ Environment:
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
