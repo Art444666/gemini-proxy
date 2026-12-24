@@ -8,6 +8,8 @@ import asyncio
 import io
 import sys
 import traceback
+import subprocess
+import tempfile
 import contextlib
 import httpx
 from contextlib import asynccontextmanager
@@ -26,6 +28,21 @@ TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
 GENERATED_FILES_STORE = {}
+
+# Sandbox config
+SANDBOX_TIMEOUT = int(os.getenv("SANDBOX_TIMEOUT", "") or 30)
+SANDBOX_MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "") or 100_000)
+SANDBOX_CWD = os.getenv("SANDBOX_CWD", "") or "/tmp"
+
+MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
+MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
+TEXT_PART_TYPES = {"text", "input_text", "output_text", "summary_text"}
+IMAGE_PART_TYPES = {"image_url", "input_image", "image", "image_base64", "input_image_url"}
+FILE_PART_TYPES = {
+    "file", "input_file", "file_data", "file_url", "input_file_data", "attachment",
+    "document", "audio", "input_audio", "audio_url", "video", "input_video",
+}
+TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv", "application/x-yaml")
 
 
 def is_bad_key(status: int, text: str) -> bool:
@@ -137,62 +154,66 @@ def is_model_not_found(result) -> bool:
     return getattr(result, "status_code", 200) == 404
 
 
-# ---------- ИСПРАВЛЕНИЕ #1: безопасная работа с messages ----------
 def process_reasoning_and_sandbox(body):
-    """Настройка режимов размышлений и принудительное включение инструментов песочницы для ИИ"""
+    """
+    Согласование с фронтом:
+    - reasoning_effort — стандартное OpenAI-поле, Gemini OpenAI-compat его понимает.
+      НЕ заворачиваем в extra_body (это SDK-концепт, в raw HTTP ломает запрос).
+    - Директиву про песочницу/поиск добавляем только если фронт реально передал
+      соответствующий tool. Не форсим code_interpreter.
+    """
     effort = body.pop("reasoning_effort", None)
-    if "extra_body" not in body or not isinstance(body["extra_body"], dict):
-        body["extra_body"] = {}
+    if effort in ("low", "medium", "high", "minimal"):
+        body["reasoning_effort"] = effort
 
-    budget_map = {"low": 1024, "medium": 4096, "high": 8192, "disabled": 0}
-    if effort in budget_map:
-        body["extra_body"]["thinking_config"] = {"thinking_budget": budget_map[effort]}
-    else:
-        body["extra_body"]["thinking_config"] = {"thinking_budget": 4096}
-
-    # Нативный инструмент выполнения кода в Gemini
-    tools = body.get("tools")
-    if not tools or not isinstance(tools, list):
-        tools = []
-    if not any(
-        isinstance(t, dict) and (
-            "code_execution" in t
-            or "python_interpreter" in t
-            or t.get("type") == "code_interpreter"
-        )
-        for t in tools
-    ):
-        tools.append({"type": "code_interpreter"})
-        body["tools"] = tools
-
-    # Строгий системный промпт + фикс thought_signature для tool_calls
     messages = body.get("messages")
     if not isinstance(messages, list):
-        return body  # ← главный фикс: не падаем, если messages отсутствует
+        return body
 
-    directive = (
-        "[Mandatory Execution Directive]: You have an active Python execution sandbox "
-        "(/sandbox/run) and file generator (/files/create). Never guess code if it requires "
-        "calculation or verification. Always execute and test code in the sandbox before responding."
-    )
-    has_system = False
-    for msg in messages:
-        if isinstance(msg, dict) and msg.get("role") == "system":
-            content = msg.get("content")
-            if isinstance(content, str):
-                if "Mandatory Execution Directive" not in content:
-                    msg["content"] = content + "\n\n" + directive
-            elif isinstance(content, list):
-                # ← фикс #1b: multimodal-системка не молча теряется
-                if not any(
-                    isinstance(p, dict) and "Mandatory Execution Directive" in (p.get("text") or "")
-                    for p in content
-                ):
-                    content.append({"type": "text", "text": directive})
-            has_system = True
-            break
-    if not has_system:
-        messages.insert(0, {"role": "system", "content": directive})
+    tools = body.get("tools") if isinstance(body.get("tools"), list) else []
+    tool_names, has_native_code = set(), False
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        tt = str(t.get("type") or "").lower()
+        if tt in ("code_interpreter", "code_execution") or "code_execution" in t:
+            has_native_code = True
+        fn = t.get("function")
+        if isinstance(fn, dict) and fn.get("name"):
+            tool_names.add(str(fn["name"]))
+
+    has_sandbox = has_native_code or bool(tool_names & {"run_bash", "run_python", "run_code", "bash", "python"})
+    has_search = "web_search" in tool_names
+
+    directive_parts = []
+    if has_sandbox:
+        sandbox_tool = next((n for n in ("run_bash", "run_python", "run_code", "bash", "python") if n in tool_names), "run_bash")
+        directive_parts.append(
+            f"[Mandatory Execution Directive]: You have a sandbox tool named '{sandbox_tool}'. "
+            "Always call it to execute and verify code before answering — never guess results of calculations. "
+            "Each call is a fresh process; state does not persist between calls."
+        )
+    if has_search:
+        directive_parts.append(
+            "For anything time-sensitive (news, versions, prices, dates, releases) call web_search first and cite source URLs."
+        )
+
+    if directive_parts:
+        directive = " ".join(directive_parts)
+        has_system = False
+        for msg in messages:
+            if isinstance(msg, dict) and msg.get("role") == "system":
+                content = msg.get("content")
+                if isinstance(content, str):
+                    if "Mandatory Execution Directive" not in content:
+                        msg["content"] = content + "\n\n" + directive
+                elif isinstance(content, list):
+                    if not any(isinstance(p, dict) and "Mandatory Execution Directive" in (p.get("text") or "") for p in content):
+                        content.append({"type": "text", "text": directive})
+                has_system = True
+                break
+        if not has_system:
+            messages.insert(0, {"role": "system", "content": directive})
 
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -241,6 +262,7 @@ async def health():
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
+        "sandbox": True,
         "local_sandbox": True,
         "stored_files": len(GENERATED_FILES_STORE),
     }
@@ -280,7 +302,6 @@ async def download_artifact_file(file_id: str):
     )
 
 
-# ---------- ИСПРАВЛЕНИЕ #6: защита от не-JSON в /search ----------
 @app.post("/search")
 async def web_search(request: Request):
     blocked = guard(request)
@@ -332,42 +353,94 @@ async def web_search(request: Request):
     return error_response(message, status, "api_error", "search_error")
 
 
-# ---------- ИСПРАВЛЕНИЕ #2, #7, #8: правильный exec + контекстный stdout ----------
+def _truncate_output(output: str) -> str:
+    if SANDBOX_MAX_OUTPUT > 0 and len(output) > SANDBOX_MAX_OUTPUT:
+        return output[:SANDBOX_MAX_OUTPUT] + f"\n... [output truncated at {SANDBOX_MAX_OUTPUT} bytes]"
+    return output
+
+
+def _run_bash_subprocess(command: str, timeout: int):
+    try:
+        proc = subprocess.run(
+            ["bash", "-c", command],
+            capture_output=True, text=True, timeout=timeout,
+            cwd=SANDBOX_CWD if os.path.isdir(SANDBOX_CWD) else None,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Command timed out after {timeout}s", 124
+    except FileNotFoundError:
+        return False, "bash binary not found on server", 127
+    except Exception as exc:
+        return False, f"Subprocess error: {exc.__class__.__name__}: {exc}", 1
+    output = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode == 0, _truncate_output(output or "Executed successfully with no output."), proc.returncode
+
+
+def _run_python_subprocess(code: str, timeout: int):
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+            f.write(code)
+            path = f.name
+    except Exception as exc:
+        return False, f"Could not write temp file: {exc}", 1
+    try:
+        proc = subprocess.run(
+            [sys.executable, path],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        return proc.returncode == 0, _truncate_output(output or "Executed successfully with no output."), proc.returncode
+    except subprocess.TimeoutExpired:
+        return False, f"Timed out after {timeout}s", 124
+    except Exception as exc:
+        return False, f"Python subprocess error: {exc.__class__.__name__}: {exc}", 1
+    finally:
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
+
+
 @app.post("/sandbox/run")
 async def sandbox_run(request: Request):
-    """Локальная изолированная песочница на сервере для выполнения кода"""
+    """'command' → bash -c, 'code'/'script' → python. Формат: {success, code, output}."""
     blocked = guard(request)
     if blocked is not None:
         return blocked
     try:
         body = await request.json()
-        code = body.get("code") or body.get("script") or ""
-        if not code:
-            return error_response("No code provided for execution.", 400, "invalid_request_error", "no_code")
-
-        new_stdout = io.StringIO()
-        # Один словарь: и globals, и locals → import и функции видят друг друга
-        exec_globals = {"__builtins__": __builtins__}
-        success = True
-        error_tb = ""
-
-        with contextlib.redirect_stdout(new_stdout):
-            try:
-                exec(code, exec_globals)
-            except BaseException:
-                success = False
-                error_tb = traceback.format_exc()
-
-        output = error_tb if not success else new_stdout.getvalue()
-        return JSONResponse({
-            "success": success,
-            "output": output or "Executed successfully with no output.",
-        })
     except Exception as exc:
-        return error_response(f"Sandbox execution error: {str(exc)}", 500)
+        return error_response(f"Invalid JSON: {exc.__class__.__name__}", 400)
+    if not isinstance(body, dict):
+        return error_response("Body must be an object", 400)
+
+    command = body.get("command")
+    code = body.get("code") or body.get("script")
+    if not command and not code:
+        return error_response("Provide 'command' (bash) or 'code' (python).", 400, "invalid_request_error", "no_code")
+
+    loop = asyncio.get_event_loop()
+    try:
+        if command:
+            success, output, exit_code = await asyncio.wait_for(
+                loop.run_in_executor(None, _run_bash_subprocess, str(command), SANDBOX_TIMEOUT),
+                timeout=SANDBOX_TIMEOUT + 5,
+            )
+        else:
+            success, output, exit_code = await asyncio.wait_for(
+                loop.run_in_executor(None, _run_python_subprocess, str(code), SANDBOX_TIMEOUT),
+                timeout=SANDBOX_TIMEOUT + 5,
+            )
+    except asyncio.TimeoutError:
+        success, output, exit_code = False, f"Timed out after {SANDBOX_TIMEOUT}s", 124
+
+    return JSONResponse({
+        "success": success,
+        "code": exit_code,
+        "output": output or "Executed successfully with no output.",
+    })
 
 
-# ---------- ИСПРАВЛЕНИЕ #3: проверка наличия chat.html ----------
 @app.get("/chat")
 async def chat_page():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html")
@@ -481,17 +554,6 @@ async def stream_chat(url: str, body: dict, keys):
     )
 
 
-MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
-MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
-TEXT_PART_TYPES = {"text", "input_text", "output_text", "summary_text"}
-IMAGE_PART_TYPES = {"image_url", "input_image", "image", "image_base64", "input_image_url"}
-FILE_PART_TYPES = {
-    "file", "input_file", "file_data", "file_url", "input_file_data", "attachment",
-    "document", "audio", "input_audio", "audio_url", "video", "input_video",
-}
-TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv", "application/x-yaml")
-
-
 async def unhandled_exception_handler(request: Request, exc: Exception):
     return error_response(
         f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
@@ -510,7 +572,6 @@ def _part_text(part):
     return ""
 
 
-# ---------- ИСПРАВЛЕНИЕ #10: лимит глубины рекурсии ----------
 def _part_url(part, depth: int = 0):
     if depth > 8 or not isinstance(part, dict):
         return ""
@@ -679,7 +740,6 @@ async def multipart_body(request: Request):
     return body
 
 
-# ---------- ИСПРАВЛЕНИЕ #5: try/except вокруг multipart_body ----------
 async def read_chat_body(request: Request):
     try:
         raw = await request.body()
@@ -776,7 +836,6 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     return models
 
 
-# ---------- ИСПРАВЛЕНИЕ #4: fallback работает и при пустом KeyPool ----------
 async def models_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
