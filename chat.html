@@ -71,12 +71,13 @@ aside.open{transform:none;visibility:visible}
 aside.open~#shade{opacity:1;pointer-events:auto}
 header{padding-top:max(10px,env(safe-area-inset-top))}
 #model{flex:1;max-width:none}
-button,#model,#sbox{min-height:44px;min-width:44px}
-#sbox{display:flex;align-items:center;gap:6px}
+button,#model,#sbox,#wbox{min-height:44px;min-width:44px}
+#sbox,#wbox{display:flex;align-items:center;gap:6px}
 textarea,#token,#model{font-size:16px}
 main{padding:16px 12px}footer{padding-left:8px;padding-right:8px}footer>div{margin-bottom:0}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+summary{cursor:pointer;padding:6px 0}.tools ul{margin:4px 0;padding-left:20px}.bad summary{color:#ff9b9b}
 </style>
 </head>
 <body>
@@ -88,7 +89,7 @@ main{padding:16px 12px}footer{padding-left:8px;padding-right:8px}footer>div{marg
 <footer><div class="box">
 <div id="chips"></div>
 <textarea id="text" rows="1" placeholder="Чем могу помочь?"></textarea>
-<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><label id="sbox" hidden><input type="checkbox" id="use" checked> Песочница</label><button id="send">↑</button></div>
+<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><label id="wbox"><input type="checkbox" id="web" checked> Поиск</label><label id="sbox" hidden><input type="checkbox" id="use" checked> Песочница</label><button id="send">↑</button></div>
 </div></footer>
 </div>
 <script>
@@ -107,7 +108,8 @@ function save(){
 }
 const el=(tag,props)=>Object.assign(document.createElement(tag),props)
 const TOOLS=[{type:'function',function:{name:'run_bash',description:'Run a bash command in an isolated Linux sandbox. Files persist until the sandbox restarts. Timeout 120 seconds.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}]
-const clean=({cmd,content,...m})=>({...m,content:Array.isArray(content)?content.map(({label,...p})=>p):content})
+const SEARCH={type:'function',function:{name:'web_search',description:'Search the web with Google for current information. Returns a summary and source links.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}}
+const clean=({role,content,tool_calls,tool_call_id})=>({role,content:Array.isArray(content)?content.map(({label,...p})=>p):content,tool_calls,tool_call_id})
 const show=c=>typeof c==='string'?c:c.map(p=>p.type==='text'?(p.label||p.text):'📎 '+p.file.filename).join('\n')
 function paint(box,role,content){
   if(role==='user'){box.textContent=show(content);return}
@@ -116,8 +118,14 @@ function paint(box,role,content){
   box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:async e=>{const b=e.target;await navigator.clipboard.writeText(code);b.textContent='Скопировано ✓';setTimeout(()=>b.textContent='Копировать',1500)}}))})
 }
 function output(m){
-  const box=el('details',{className:'m tools'})
-  box.append(el('summary',{textContent:'$ '+m.cmd}),el('pre',{textContent:m.content}))
+  const box=el('details',{className:'m tools'+(m.ok===false?' bad':'')})
+  const title=(m.ok===false?'✗ ':'✓ ')+(m.kind==='web_search'?'🔎 Поиск: ':'$ ')+m.cmd+(m.ms?' · '+(m.ms/1000).toFixed(1)+' с':'')
+  box.append(el('summary',{textContent:title}),el('pre',{textContent:m.content}))
+  if(m.sources?.length){
+    const links=el('ul')
+    for(const s of m.sources)if(/^https?:/.test(s.url)){const item=el('li');item.append(el('a',{href:s.url,textContent:s.title,target:'_blank',rel:'noopener'}));links.append(item)}
+    box.append(links)
+  }
   $('log').append(box)
   return box
 }
@@ -193,10 +201,13 @@ async function part(f){
 async function ask(box,sandbox){
   let answer='',buf='',error=''
   const calls=[]
-  const system=sandbox?SYSTEM+' У тебя есть Linux-песочница: выполняй команды через run_bash и проверяй результат.':SYSTEM
+  const web=$('web').checked,tools=[...(sandbox?TOOLS:[]),...(web?[SEARCH]:[])]
+  let system=SYSTEM+' Сегодня '+new Date().toISOString().slice(0,10)+'.'
+  if(sandbox)system+=' У тебя есть Linux-песочница: выполняй команды через run_bash и проверяй результат.'
+  if(web)system+=' Для всего свежего и изменчивого (новости, версии, цены, даты) сначала вызывай web_search и давай ссылки на источники.'
   try{
     const messages=[{role:'system',content:system},...chat.messages.map(clean)]
-    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages,...(sandbox&&{tools:TOOLS})})})
+    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages,...(tools.length&&{tools})})})
     if(!r.ok){
       const raw=await r.text()
       let message=raw.slice(0,300)
@@ -233,10 +244,14 @@ async function ask(box,sandbox){
   }catch(e){if(e.name!=='AbortError')error='Ошибка: '+e.message}
   return{answer,error,calls:error||ctrl.signal.aborted?[]:calls.map(({index,...c})=>c)}
 }
-async function run(command){
-  const r=await fetch('/sandbox/run',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({command})})
+async function run(name,args){
+  const search=name==='web_search'
+  const r=await fetch(search?'/search':'/sandbox/run',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(args)})
   const d=await r.json()
-  return d.error?'Ошибка: '+d.error.message:`exit ${d.code}\n${d.output}`
+  if(d.error)return{ok:false,content:'Ошибка: '+d.error.message}
+  if(!search)return{ok:d.code===0,content:`exit ${d.code}\n${d.output}`}
+  const links=d.sources.map(s=>`- ${s.title}: ${s.url}`).join('\n')
+  return{ok:true,sources:d.sources,content:d.answer+(links?'\n\nИсточники:\n'+links:'\n\n(источники не получены, поиск мог не выполниться)')}
 }
 async function reply(){
   const sandbox=!$('sbox').hidden&&$('use').checked
@@ -261,18 +276,21 @@ async function reply(){
     box.classList.remove('wait','live')
     if(!answer)box.remove()
     for(const call of calls){
-      let command='',text
-      const status=el('div',{className:'m tools running in'})
+      const name=call.function.name,status=el('div',{className:'m tools running in'}),started=Date.now()
+      let cmd='',result,timer
       try{
-        command=JSON.parse(call.function.arguments).command
-        status.textContent='Выполняю: '+command.slice(0,80)
+        const args=JSON.parse(call.function.arguments)
+        cmd=args.query||args.command
+        const tick=()=>status.textContent=(name==='web_search'?'Ищу в интернете: ':'Выполняю: ')+cmd.slice(0,80)+' · '+Math.round((Date.now()-started)/1000)+' с'
+        tick();timer=setInterval(tick,1000)
         $('log').append(status);$('log').scrollTop=$('log').scrollHeight
-        text=await run(command)
+        result=await run(name,args)
       }
-      catch(e){text='Ошибка: '+(e.name==='AbortError'?'остановлено':e.message)}
-      status.remove()
-      chat.messages.push({role:'tool',tool_call_id:call.id,content:text,cmd:command})
-      $('log').append(output(chat.messages.at(-1)));shown.add(chat.messages.at(-1))
+      catch(e){result={ok:false,content:'Ошибка: '+(e.name==='AbortError'?'остановлено':e.message)}}
+      clearInterval(timer);status.remove()
+      const done={role:'tool',tool_call_id:call.id,kind:name,cmd,ms:Date.now()-started,...result}
+      chat.messages.push(done);output(done).classList.add('in');shown.add(done)
+      $('log').scrollTop=$('log').scrollHeight
     }
     save();render()
     if(step===14)error='Достигнут лимит в 15 шагов, нажмите «Повторить», чтобы продолжить'

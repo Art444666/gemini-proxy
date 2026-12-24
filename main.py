@@ -1,6 +1,7 @@
 import base64
 import hmac
 import os
+import time
 import json
 import httpx
 from contextlib import asynccontextmanager
@@ -159,6 +160,47 @@ async def health():
 def sandbox_config():
     url, token, auth = ((os.getenv(n, "") or "").strip() for n in ("SANDBOX_URL", "SANDBOX_TOKEN", "PROXY_AUTH_TOKEN"))
     return (url.rstrip("/"), token) if auth else ("", "")
+
+
+@app.post("/search")
+async def web_search(request: Request):
+    blocked = guard(request)
+    if blocked is not None:
+        return blocked
+    try:
+        query = str((await request.json())["query"]).strip()
+    except Exception:
+        query = ""
+    if not query:
+        return error_response("query is required", 400)
+    model = gemini_model(os.getenv("SEARCH_MODEL", ""))
+    url = f"{GEMINI_BASE.removesuffix('/openai')}/models/{model}:generateContent"
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    prompt = f"Today is {today}. Search the web and report the newest reliable facts with their dates. Query: {query}"
+    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}]}
+    status, message = 503, "no keys available"
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        for key in gemini_pool.order():
+            try:
+                resp = await client.post(url, json=payload, headers={"x-goog-api-key": key})
+            except httpx.HTTPError as exc:
+                status, message = 502, f"upstream connection failed: {exc.__class__.__name__}"
+                continue
+            if resp.status_code >= 400:
+                status, message = resp.status_code, extract_error(resp.text, resp.status_code)
+                if is_bad_key(resp.status_code, resp.text) or resp.status_code >= 500:
+                    continue
+                break
+            candidate = (resp.json().get("candidates") or [{}])[0]
+            parts = (candidate.get("content") or {}).get("parts") or []
+            meta = candidate.get("groundingMetadata") or {}
+            sources = [c["web"] for c in meta.get("groundingChunks") or [] if c.get("web")]
+            return {
+                "answer": "".join(p.get("text", "") for p in parts if not p.get("thought")),
+                "queries": meta.get("webSearchQueries") or [],
+                "sources": [{"title": s.get("title") or "источник", "url": s.get("uri")} for s in sources],
+            }
+    return error_response(message, status, "api_error", "search_error")
 
 
 @app.post("/sandbox/run")
