@@ -557,10 +557,9 @@ async def consume_native(stream_id: str, body: dict):
                                         "index": tool_index, "id": tid, "type": "function",
                                         "function": {"name": fc.get("name") or "", "arguments": args_str}
                                     }
-                                    eff_sig = sig or pending_sig
+                                    eff_sig = sig
                                     if eff_sig:
                                         call_obj["extra_content"] = {"google": {"thought_signature": eff_sig}}
-                                    pending_sig = None
                                     emit_delta(st, {"tool_calls": [call_obj]})
                                     emitted_any = True
                                     tool_index += 1
