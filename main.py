@@ -653,7 +653,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 if not chunk:
                                     continue
                                 emitted_any = True
-                                buf += chunk.decode("utf-8", "ignore")
+                                buf += decoder.decode(chunk)
                                 while "\n\n" in buf:
                                     event, buf = buf.split("\n\n", 1)
                                     if event.strip():
