@@ -8,6 +8,7 @@ import asyncio
 import io
 import sys
 import traceback
+import contextlib
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -15,19 +16,24 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_FALLBACK_MODELS = [m.strip() for m in (os.getenv("GEMINI_FALLBACK_MODELS", "") or "").replace(";", ",").split(",") if m.strip()]
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in (os.getenv("GEMINI_FALLBACK_MODELS", "") or "").replace(";", ",").split(",")
+    if m.strip()
+]
 GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or "gemini-2.5-flash"
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
-# Хранилище сгенерированных файлов (Artifacts) в памяти сервера
 GENERATED_FILES_STORE = {}
 
 
 def is_bad_key(status: int, text: str) -> bool:
     if status in RETRY_STATUS:
         return True
-    return status == 400 and any(s in (text or "") for s in ("API_KEY_INVALID", "API key not valid", "API key expired"))
+    return status == 400 and any(
+        s in (text or "") for s in ("API_KEY_INVALID", "API key not valid", "API key expired")
+    )
 
 
 def parse_keys(name: str):
@@ -82,7 +88,8 @@ def auth_token(request: Request) -> str:
     return (request.headers.get("x-api-key", "") or "").strip()
 
 
-def error_response(message: str, status: int, etype: str = "invalid_request_error", code: str = None, param: str = None):
+def error_response(message: str, status: int, etype: str = "invalid_request_error",
+                   code: str = None, param: str = None):
     return JSONResponse(
         status_code=status,
         content={"error": {"message": message, "type": etype, "param": param, "code": code}},
@@ -130,12 +137,13 @@ def is_model_not_found(result) -> bool:
     return getattr(result, "status_code", 200) == 404
 
 
+# ---------- ИСПРАВЛЕНИЕ #1: безопасная работа с messages ----------
 def process_reasoning_and_sandbox(body):
     """Настройка режимов размышлений и принудительное включение инструментов песочницы для ИИ"""
     effort = body.pop("reasoning_effort", None)
     if "extra_body" not in body or not isinstance(body["extra_body"], dict):
         body["extra_body"] = {}
-        
+
     budget_map = {"low": 1024, "medium": 4096, "high": 8192, "disabled": 0}
     if effort in budget_map:
         body["extra_body"]["thinking_config"] = {"thinking_budget": budget_map[effort]}
@@ -146,26 +154,45 @@ def process_reasoning_and_sandbox(body):
     tools = body.get("tools")
     if not tools or not isinstance(tools, list):
         tools = []
-    if not any(isinstance(t, dict) and ("code_execution" in t or "python_interpreter" in t or t.get("type") == "code_interpreter") for t in tools):
+    if not any(
+        isinstance(t, dict) and (
+            "code_execution" in t
+            or "python_interpreter" in t
+            or t.get("type") == "code_interpreter"
+        )
+        for t in tools
+    ):
         tools.append({"type": "code_interpreter"})
         body["tools"] = tools
 
-    # Строгий системный промпт, чтобы ИИ пользовался песочницей и файлами
+    # Строгий системный промпт + фикс thought_signature для tool_calls
     messages = body.get("messages")
-    if isinstance(messages, list):
-        directive = (
-            "[Mandatory Execution Directive]: You have an active Python execution sandbox (/sandbox/run) and file generator (/files/create). "
-            "Never guess code if it requires calculation or verification. Always execute and test code in the sandbox before responding."
-        )
-        has_system = False
-        for msg in messages:
-            if isinstance(msg, dict) and msg.get("role") == "system":
-                if isinstance(msg.get("content"), str) and "Mandatory Execution Directive" not in msg["content"]:
-                    msg["content"] += "\n\n" + directive
-                has_system = True
-                break
-        if not has_system:
-            messages.insert(0, {"role": "system", "content": directive})
+    if not isinstance(messages, list):
+        return body  # ← главный фикс: не падаем, если messages отсутствует
+
+    directive = (
+        "[Mandatory Execution Directive]: You have an active Python execution sandbox "
+        "(/sandbox/run) and file generator (/files/create). Never guess code if it requires "
+        "calculation or verification. Always execute and test code in the sandbox before responding."
+    )
+    has_system = False
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            content = msg.get("content")
+            if isinstance(content, str):
+                if "Mandatory Execution Directive" not in content:
+                    msg["content"] = content + "\n\n" + directive
+            elif isinstance(content, list):
+                # ← фикс #1b: multimodal-системка не молча теряется
+                if not any(
+                    isinstance(p, dict) and "Mandatory Execution Directive" in (p.get("text") or "")
+                    for p in content
+                ):
+                    content.append({"type": "text", "text": directive})
+            has_system = True
+            break
+    if not has_system:
+        messages.insert(0, {"role": "system", "content": directive})
 
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -173,6 +200,8 @@ def process_reasoning_and_sandbox(body):
         calls = message.get("tool_calls")
         if calls and isinstance(calls[0], dict) and not calls[0].get("extra_content"):
             calls[0]["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+    return body
 
 
 def extract_error(text: str, status: int):
@@ -228,7 +257,11 @@ async def create_artifact_file(request: Request):
         content = data.get("content", "")
         file_id = uuid.uuid4().hex
         GENERATED_FILES_STORE[file_id] = {"filename": filename, "content": content}
-        return {"file_id": file_id, "filename": filename, "download_url": f"/files/download/{file_id}"}
+        return {
+            "file_id": file_id,
+            "filename": filename,
+            "download_url": f"/files/download/{file_id}",
+        }
     except Exception as exc:
         return error_response(f"Failed to create file: {str(exc)}", 400)
 
@@ -241,10 +274,13 @@ async def download_artifact_file(file_id: str):
     return Response(
         content=file_info["content"].encode("utf-8"),
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{file_info['filename']}"}
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{file_info['filename']}"
+        },
     )
 
 
+# ---------- ИСПРАВЛЕНИЕ #6: защита от не-JSON в /search ----------
 @app.post("/search")
 async def web_search(request: Request):
     blocked = guard(request)
@@ -256,12 +292,14 @@ async def web_search(request: Request):
         query = ""
     if not query:
         return error_response("query is required", 400)
+
     model = gemini_model(os.getenv("SEARCH_MODEL", ""))
     url = f"{GEMINI_BASE.removesuffix('/openai')}/models/{model}:generateContent"
     today = time.strftime("%Y-%m-%d", time.gmtime())
     prompt = f"Today is {today}. Search the web and report newest reliable facts with dates. Query: {query}"
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}]}
     status, message = 503, "no keys available"
+
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for key in gemini_pool.order():
             try:
@@ -274,18 +312,27 @@ async def web_search(request: Request):
                 if is_bad_key(resp.status_code, resp.text) or resp.status_code >= 500:
                     continue
                 break
-            candidate = (resp.json().get("candidates") or [{}])[0]
+            try:
+                data = resp.json()
+            except Exception:
+                status, message = 502, "upstream returned non-JSON"
+                continue
+            candidate = (data.get("candidates") or [{}])[0] or {}
             parts = (candidate.get("content") or {}).get("parts") or []
             meta = candidate.get("groundingMetadata") or {}
-            sources = [c["web"] for c in meta.get("groundingChunks") or [] if c.get("web")]
+            sources = [c["web"] for c in (meta.get("groundingChunks") or []) if isinstance(c, dict) and c.get("web")]
             return {
-                "answer": "".join(p.get("text", "") for p in parts if not p.get("thought")),
+                "answer": "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")),
                 "queries": meta.get("webSearchQueries") or [],
-                "sources": [{"title": s.get("title") or "источник", "url": s.get("uri")} for s in sources],
+                "sources": [
+                    {"title": s.get("title") or "источник", "url": s.get("uri")}
+                    for s in sources if isinstance(s, dict)
+                ],
             }
     return error_response(message, status, "api_error", "search_error")
 
 
+# ---------- ИСПРАВЛЕНИЕ #2, #7, #8: правильный exec + контекстный stdout ----------
 @app.post("/sandbox/run")
 async def sandbox_run(request: Request):
     """Локальная изолированная песочница на сервере для выполнения кода"""
@@ -297,30 +344,36 @@ async def sandbox_run(request: Request):
         code = body.get("code") or body.get("script") or ""
         if not code:
             return error_response("No code provided for execution.", 400, "invalid_request_error", "no_code")
-        
-        old_stdout = sys.stdout
+
         new_stdout = io.StringIO()
-        sys.stdout = new_stdout
-        exec_globals, exec_locals = {"__builtins__": __builtins__}, {}
-        
-        try:
-            exec(code, exec_globals, exec_locals)
-            output = new_stdout.getvalue()
-            success = True
-        except Exception:
-            output = traceback.format_exc()
-            success = False
-        finally:
-            sys.stdout = old_stdout
-            
-        return JSONResponse({"success": success, "output": output or "Executed successfully with no output."})
+        # Один словарь: и globals, и locals → import и функции видят друг друга
+        exec_globals = {"__builtins__": __builtins__}
+        success = True
+        error_tb = ""
+
+        with contextlib.redirect_stdout(new_stdout):
+            try:
+                exec(code, exec_globals)
+            except BaseException:
+                success = False
+                error_tb = traceback.format_exc()
+
+        output = error_tb if not success else new_stdout.getvalue()
+        return JSONResponse({
+            "success": success,
+            "output": output or "Executed successfully with no output.",
+        })
     except Exception as exc:
         return error_response(f"Sandbox execution error: {str(exc)}", 500)
 
 
+# ---------- ИСПРАВЛЕНИЕ #3: проверка наличия chat.html ----------
 @app.get("/chat")
 async def chat_page():
-    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html"))
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html")
+    if not os.path.exists(path):
+        return error_response("chat.html not found on server.", 404, "api_error", "chat_ui_missing")
+    return FileResponse(path)
 
 
 async def json_chat(url: str, body: dict, keys):
@@ -346,8 +399,15 @@ async def json_chat(url: str, body: dict, keys):
                     await asyncio.sleep(2.0 * (attempt + 1))
                     continue
                 if resp.status_code >= 400:
-                    return error_response(extract_error(resp.text, resp.status_code), resp.status_code, "api_error", "upstream_error")
-                return Response(content=resp.content, status_code=resp.status_code, media_type=resp.headers.get("content-type", "application/json"))
+                    return error_response(
+                        extract_error(resp.text, resp.status_code),
+                        resp.status_code, "api_error", "upstream_error",
+                    )
+                return Response(
+                    content=resp.content,
+                    status_code=resp.status_code,
+                    media_type=resp.headers.get("content-type", "application/json"),
+                )
     status = last_status if last_status in RETRY_STATUS else 502
     return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
@@ -380,7 +440,10 @@ async def stream_chat(url: str, body: dict, keys):
                     break
                 await resp.aclose()
                 await client.aclose()
-                return error_response(extract_error(text, resp.status_code), resp.status_code, "api_error", "upstream_error")
+                return error_response(
+                    extract_error(text, resp.status_code),
+                    resp.status_code, "api_error", "upstream_error",
+                )
             upstream = resp
             break
         if upstream:
@@ -430,7 +493,10 @@ TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}", 500, "api_error", "gateway_error")
+    return error_response(
+        f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
+        500, "api_error", "gateway_error",
+    )
 
 
 app.add_exception_handler(Exception, unhandled_exception_handler)
@@ -444,11 +510,17 @@ def _part_text(part):
     return ""
 
 
-def _part_url(part):
-    for key in ("image_url", "url", "file_url", "file_data", "file_data_url", "data", "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio"):
+# ---------- ИСПРАВЛЕНИЕ #10: лимит глубины рекурсии ----------
+def _part_url(part, depth: int = 0):
+    if depth > 8 or not isinstance(part, dict):
+        return ""
+    for key in (
+        "image_url", "url", "file_url", "file_data", "file_data_url", "data",
+        "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio",
+    ):
         value = part.get(key)
         if isinstance(value, dict):
-            value = _part_url(value)
+            value = _part_url(value, depth + 1)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
@@ -477,7 +549,9 @@ def _decode_text_data_url(url):
     return ""
 
 
-def _part_name(part):
+def _part_name(part, depth: int = 0):
+    if depth > 8 or not isinstance(part, dict):
+        return ""
     for key in ("filename", "name", "file_name", "title"):
         value = part.get(key)
         if isinstance(value, str) and value.strip():
@@ -485,7 +559,7 @@ def _part_name(part):
     for key in ("file", "image_url", "file_data", "input_file", "document", "attachment"):
         value = part.get(key)
         if isinstance(value, dict):
-            found = _part_name(value)
+            found = _part_name(value, depth + 1)
             if found:
                 return found
     return ""
@@ -582,7 +656,10 @@ async def multipart_body(request: Request):
             continue
         mime = (getattr(upload, "content_type", "") or "").strip() or "application/octet-stream"
         encoded = base64.b64encode(data).decode("ascii")
-        attachments.append({"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"}})
+        attachments.append({
+            "type": "file",
+            "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"},
+        })
     if attachments:
         messages.append({"role": "user", "content": attachments})
     prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
@@ -602,6 +679,7 @@ async def multipart_body(request: Request):
     return body
 
 
+# ---------- ИСПРАВЛЕНИЕ #5: try/except вокруг multipart_body ----------
 async def read_chat_body(request: Request):
     try:
         raw = await request.body()
@@ -611,7 +689,10 @@ async def read_chat_body(request: Request):
         return None, error_response("Payload too large", 413)
     ctype = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in ctype:
-        body = await multipart_body(request)
+        try:
+            body = await multipart_body(request)
+        except Exception as exc:
+            return None, error_response(f"Failed to parse multipart: {exc.__class__.__name__}", 400)
     else:
         try:
             body = json.loads(raw.decode("utf-8", "ignore"))
@@ -621,7 +702,7 @@ async def read_chat_body(request: Request):
         return None, error_response("JSON body must be an object", 400)
     body = normalize_multimodal(body)
     body = compact_context(body)
-    process_reasoning_and_sandbox(body)
+    body = process_reasoning_and_sandbox(body) or body
     return body, None
 
 
@@ -662,7 +743,11 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     models = []
     for key in gemini_pool.order():
         try:
-            resp = await client.get(GEMINI_MODELS_URL, params={"pageSize": 1000}, headers={"x-goog-api-key": key, "Accept": "application/json"})
+            resp = await client.get(
+                GEMINI_MODELS_URL,
+                params={"pageSize": 1000},
+                headers={"x-goog-api-key": key, "Accept": "application/json"},
+            )
         except httpx.HTTPError:
             continue
         if is_bad_key(resp.status_code, resp.text):
@@ -691,18 +776,27 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     return models
 
 
+# ---------- ИСПРАВЛЕНИЕ #4: fallback работает и при пустом KeyPool ----------
 async def models_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        gathered = await fetch_gemini_models(client) if gemini_pool.keys else []
+    if gemini_pool.keys:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            gathered = await fetch_gemini_models(client)
+    else:
+        gathered = [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
     data, seen = [], set()
     for item in gathered:
         if item["id"] in seen:
             continue
         seen.add(item["id"])
-        data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"]})
+        data.append({
+            "id": item["id"],
+            "object": "model",
+            "created": item["created"],
+            "owned_by": item["owned_by"],
+        })
     return JSONResponse(content={"object": "list", "data": data})
 
 
