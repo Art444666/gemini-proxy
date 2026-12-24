@@ -26,6 +26,7 @@ aside{width:264px;background:var(--side);border-right:1px solid var(--line);disp
 header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
 #menu{display:none}
 #model{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px;max-width:75%;min-width:0}
+#think{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 8px;flex:0 0 auto}
 option{background:var(--card)}
 main{flex:1;overflow:auto;padding:24px 16px}
 .empty main{flex:0;margin-top:auto;text-align:center;font:32px Georgia,serif}
@@ -70,10 +71,11 @@ aside.open{transform:none;visibility:visible}
 #shade{display:block;position:fixed;inset:0;z-index:1;background:#0009;opacity:0;pointer-events:none;transition:opacity .3s}
 aside.open~#shade{opacity:1;pointer-events:auto}
 header{padding-top:max(10px,env(safe-area-inset-top))}
-#model{flex:1;max-width:none}
-button,#model,#sbox,#wbox{min-height:44px;min-width:44px}
+#model{flex:1 1 auto;max-width:none}
+#think{flex:0 0 auto;padding:4px 6px;font-size:14px}
+button,#model,#think,#sbox,#wbox{min-height:44px;min-width:44px}
 #sbox,#wbox{display:flex;align-items:center;gap:6px}
-textarea,#token,#model{font-size:16px}
+textarea,#token,#model,#think{font-size:16px}
 main{padding:16px 12px}footer{padding-left:8px;padding-right:8px}footer>div{margin-bottom:0}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -84,7 +86,17 @@ summary{cursor:pointer;padding:6px 0}.tools ul{margin:4px 0;padding-left:20px}.b
 <aside><button id="new">＋ Новый чат</button><div id="list"></div><input id="token" type="password" placeholder="Токен прокси" hidden></aside>
 <div id="shade"></div>
 <div class="app">
-<header><button id="menu" title="Чаты">☰</button><select id="model" title="Модель"></select><button id="reload" title="Обновить список моделей">⟳</button></header>
+<header>
+  <button id="menu" title="Чаты">☰</button>
+  <select id="model" title="Модель"></select>
+  <select id="think" title="Глубина размышлений модели (поддерживается не всеми моделями)">
+    <option value="">🧠 Авто</option>
+    <option value="low">🧠 Низкий</option>
+    <option value="medium">🧠 Средний</option>
+    <option value="high">🧠 Высокий</option>
+  </select>
+  <button id="reload" title="Обновить список моделей">⟳</button>
+</header>
 <main id="log"></main>
 <footer><div class="box">
 <div id="chips"></div>
@@ -99,6 +111,7 @@ let chats=[],chat,ctrl=null,busy=false
 const shown=new WeakSet()
 try{chats=JSON.parse(localStorage.getItem('chats'))||[]}catch{}
 $('token').value=localStorage.getItem('token')||''
+$('think').value=localStorage.getItem('think')||''
 const auth=()=>({Authorization:'Bearer '+$('token').value.trim()})
 const slim=m=>Array.isArray(m.content)?{...m,content:m.content.map(p=>p.type==='file'?{type:'text',text:'📎 '+p.file.filename+' (файл не сохранён)'}:p)}:m
 function save(){
@@ -107,7 +120,7 @@ function save(){
   catch{try{localStorage.setItem('chats',JSON.stringify(kept.map(c=>({...c,messages:c.messages.map(slim)}))))}catch{}}
 }
 const el=(tag,props)=>Object.assign(document.createElement(tag),props)
-const TOOLS=[{type:'function',function:{name:'run_bash',description:'Run a bash command in an isolated Linux sandbox. Files persist until the sandbox restarts. Timeout 120 seconds.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}]
+const TOOLS=[{type:'function',function:{name:'run_bash',description:'Run a shell command via bash -c. Stateless: each call is a fresh subprocess, state does not persist between calls. Timeout 30 seconds. Returns stdout+stderr and exit code. Good for ls, cat, python3 -c "...", curl, etc.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}]
 const SEARCH={type:'function',function:{name:'web_search',description:'Search the web with Google for current information. Returns a summary and source links.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}}
 const clean=({role,content,tool_calls,tool_call_id})=>({role,content:Array.isArray(content)?content.map(({label,...p})=>p):content,tool_calls,tool_call_id})
 const show=c=>typeof c==='string'?c:c.map(p=>p.type==='text'?(p.label||p.text):'📎 '+p.file.filename).join('\n')
@@ -203,11 +216,14 @@ async function ask(box,sandbox){
   const calls=[]
   const web=$('web').checked,tools=[...(sandbox?TOOLS:[]),...(web?[SEARCH]:[])]
   let system=SYSTEM+' Сегодня '+new Date().toISOString().slice(0,10)+'.'
-  if(sandbox)system+=' У тебя есть Linux-песочница: выполняй команды через run_bash и проверяй результат.'
+  if(sandbox)system+=' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс, состояние не сохраняется.'
   if(web)system+=' Для всего свежего и изменчивого (новости, версии, цены, даты) сначала вызывай web_search и давай ссылки на источники.'
+  const think=$('think').value
+  const body={model:$('model').value,stream:true,messages,...(tools.length&&{tools})}
+  if(think)body.reasoning_effort=think
   try{
     const messages=[{role:'system',content:system},...chat.messages.map(clean)]
-    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages,...(tools.length&&{tools})})})
+    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({...body,messages})})
     if(!r.ok){
       const raw=await r.text()
       let message=raw.slice(0,300)
@@ -247,11 +263,16 @@ async function ask(box,sandbox){
 async function run(name,args){
   const search=name==='web_search'
   const r=await fetch(search?'/search':'/sandbox/run',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(args)})
-  const d=await r.json()
-  if(d.error)return{ok:false,content:'Ошибка: '+d.error.message}
-  if(!search)return{ok:d.code===0,content:`exit ${d.code}\n${d.output}`}
-  const links=d.sources.map(s=>`- ${s.title}: ${s.url}`).join('\n')
-  return{ok:true,sources:d.sources,content:d.answer+(links?'\n\nИсточники:\n'+links:'\n\n(источники не получены, поиск мог не выполниться)')}
+  let d
+  try{d=await r.json()}catch{return{ok:false,content:'Ошибка: невалидный JSON от сервера ('+r.status+')'}}
+  if(d.error)return{ok:false,content:'Ошибка: '+(d.error.message||JSON.stringify(d.error))}
+  if(!search){
+    const code=typeof d.code==='number'?d.code:(d.success?0:1)
+    return{ok:d.success===true||code===0,content:`exit ${code}\n${d.output||'(нет вывода)'}`}
+  }
+  const sources=Array.isArray(d.sources)?d.sources:[]
+  const links=sources.map(s=>`- ${s.title}: ${s.url}`).join('\n')
+  return{ok:true,sources,content:(d.answer||'')+(links?'\n\nИсточники:\n'+links:'\n\n(источники не получены)')}
 }
 async function reply(){
   const sandbox=!$('sbox').hidden&&$('use').checked
@@ -280,7 +301,7 @@ async function reply(){
       let cmd='',result,timer
       try{
         const args=JSON.parse(call.function.arguments)
-        cmd=args.query||args.command
+        cmd=args.query||args.command||args.code||args.script||''
         const tick=()=>status.textContent=(name==='web_search'?'Ищу в интернете: ':'Выполняю: ')+cmd.slice(0,80)+' · '+Math.round((Date.now()-started)/1000)+' с'
         tick();timer=setInterval(tick,1000)
         $('log').append(status);$('log').scrollTop=$('log').scrollHeight
@@ -325,6 +346,7 @@ $('files').onchange=()=>$('chips').textContent=[...$('files').files].map(f=>'�
 $('text').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();if(!ctrl)send()}}
 $('token').onchange=()=>{localStorage.setItem('token',$('token').value.trim());models()}
 $('model').onchange=()=>localStorage.setItem('model',$('model').value)
+$('think').onchange=()=>localStorage.setItem('think',$('think').value)
 $('shade').onclick=$('log').onclick
 const grow=()=>{if(!CSS.supports('field-sizing','content')){$('text').style.height='auto';$('text').style.height=Math.min($('text').scrollHeight,200)+'px'}}
 $('text').oninput=grow
