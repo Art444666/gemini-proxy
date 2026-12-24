@@ -528,6 +528,11 @@ async def consume_native(stream_id: str, body: dict):
                                 continue
                             cands = data.get("candidates") or []
                             if not cands:
+                                pf = data.get("promptFeedback") or {}
+                                if pf.get("blockReason"):
+                                    emit_error(st, f"prompt blocked: {pf.get('blockReason')}")
+                                    emitted_any = True
+                                    return
                                 continue
                             cand = cands[0] or {}
                             parts = (cand.get("content") or {}).get("parts") or []

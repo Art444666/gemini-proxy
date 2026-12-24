@@ -385,6 +385,15 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
                 for choice in obj.get("choices") or []:
                     delta = choice.get("delta") or {}
                     finish_reason = choice.get("finish_reason") or finish_reason
+                    reasoning_delta = delta.get("reasoning_content")
+                    if reasoning_delta:
+                        if current is None or current[0] != "thinking":
+                            if current:
+                                yield stop_block()
+                            index += 1
+                            current = ("thinking",)
+                            yield start_block({"type": "thinking", "thinking": ""})
+                        yield delta_block({"type": "thinking_delta", "thinking": reasoning_delta})
                     text_delta = delta.get("content")
                     if isinstance(text_delta, list):
                         text_delta = _flatten_text(text_delta)
