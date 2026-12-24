@@ -14,13 +14,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_NATIVE_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_FALLBACK_MODELS = [m.strip() for m in (os.getenv("GEMINI_FALLBACK_MODELS", "") or "").replace(";", ",").split(",") if m.strip()]
 GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or "gemini-2.5-flash"
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
 
-# Хранилище сгенерированных файлов (Artifacts)
+# Хранилище сгенерированных файлов (Artifacts) в памяти сервера
 GENERATED_FILES_STORE = {}
 
 
@@ -130,59 +130,43 @@ def is_model_not_found(result) -> bool:
     return getattr(result, "status_code", 200) == 404
 
 
-def process_reasoning_and_sandbox(body: dict):
-    """
-    Настраивает режимы размышлений (reasoning_effort) и принудительно активирует 
-    инструменты песочницы для ИИ, чтобы он запускал код, а не писал его просто так.
-    """
+def process_reasoning_and_sandbox(body):
+    """Настройка режимов размышлений и принудительное включение инструментов песочницы для ИИ"""
     effort = body.pop("reasoning_effort", None)
-    
-    # Инициализируем extra_body если нужно
     if "extra_body" not in body or not isinstance(body["extra_body"], dict):
         body["extra_body"] = {}
-
-    # Маппинг reasoning_effort в настройки thinking_config Gemini
+        
     budget_map = {"low": 1024, "medium": 4096, "high": 8192, "disabled": 0}
     if effort in budget_map:
         body["extra_body"]["thinking_config"] = {"thinking_budget": budget_map[effort]}
-    elif not effort:
-        # По умолчанию включаем средний режим размышлений для умных ответов
+    else:
         body["extra_body"]["thinking_config"] = {"thinking_budget": 4096}
 
-    # Добавляем нативный инструмент Code Execution (песочница Gemini) в tools
+    # Нативный инструмент выполнения кода в Gemini
     tools = body.get("tools")
     if not tools or not isinstance(tools, list):
         tools = []
-    
-    # Проверяем, добавлен ли уже code_execution или python_interpreter
-    has_code_exec = any(
-        isinstance(t, dict) and ("code_execution" in t or "python_interpreter" in t or t.get("type") == "code_interpreter")
-        for t in tools
-    )
-    if not has_code_exec:
+    if not any(isinstance(t, dict) and ("code_execution" in t or "python_interpreter" in t or t.get("type") == "code_interpreter") for t in tools):
         tools.append({"type": "code_interpreter"})
         body["tools"] = tools
 
-    # Принудительный системный промпт, заставляющий модель использовать песочницу
+    # Строгий системный промпт, чтобы ИИ пользовался песочницей и файлами
     messages = body.get("messages")
     if isinstance(messages, list):
-        sandbox_prompt = (
-            "[Mandatory Execution Directive]: You have an active Python execution sandbox. "
-            "NEVER guess or write untested code directly in chat if it requires calculation, data processing, or verification. "
-            "Always use your sandbox/code interpreter to test, run, and self-debug your code before returning the final answer. "
-            "You can also create downloadable files for the user via /files/create."
+        directive = (
+            "[Mandatory Execution Directive]: You have an active Python execution sandbox (/sandbox/run) and file generator (/files/create). "
+            "Never guess code if it requires calculation or verification. Always execute and test code in the sandbox before responding."
         )
         has_system = False
         for msg in messages:
             if isinstance(msg, dict) and msg.get("role") == "system":
                 if isinstance(msg.get("content"), str) and "Mandatory Execution Directive" not in msg["content"]:
-                    msg["content"] += "\n\n" + sandbox_prompt
+                    msg["content"] += "\n\n" + directive
                 has_system = True
                 break
         if not has_system:
-            messages.insert(0, {"role": "system", "content": sandbox_prompt})
+            messages.insert(0, {"role": "system", "content": directive})
 
-    # Обеспечиваем thought_signatures для tool_calls
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
@@ -211,11 +195,11 @@ def compact_context(body: dict, max_messages: int = 35):
         return body
 
     system_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
-    other_messages = [m for m in messages if isinstance(m, dict) and m.get("role"] != "system"]
+    other_messages = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
 
     if len(other_messages) > max_messages:
         recent = other_messages[-max_messages:]
-        summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older messages compacted to save tokens."}
+        summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older messages were compacted."}
         body["messages"] = system_messages + [summary_msg] + recent
     return body
 
@@ -228,7 +212,7 @@ async def health():
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
-        "sandbox_ready": True,
+        "local_sandbox": True,
         "stored_files": len(GENERATED_FILES_STORE),
     }
 
@@ -261,13 +245,53 @@ async def download_artifact_file(file_id: str):
     )
 
 
-@app.post("/sandbox/run")
-async def sandbox_run(request: Request):
-    """Изолированная локальная песочница на сервере для самопроверки и выполнения кода"""
+@app.post("/search")
+async def web_search(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
-    
+    try:
+        query = str((await request.json())["query"]).strip()
+    except Exception:
+        query = ""
+    if not query:
+        return error_response("query is required", 400)
+    model = gemini_model(os.getenv("SEARCH_MODEL", ""))
+    url = f"{GEMINI_BASE.removesuffix('/openai')}/models/{model}:generateContent"
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    prompt = f"Today is {today}. Search the web and report newest reliable facts with dates. Query: {query}"
+    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}]}
+    status, message = 503, "no keys available"
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        for key in gemini_pool.order():
+            try:
+                resp = await client.post(url, json=payload, headers={"x-goog-api-key": key})
+            except httpx.HTTPError as exc:
+                status, message = 502, f"upstream connection failed: {exc.__class__.__name__}"
+                continue
+            if resp.status_code >= 400:
+                status, message = resp.status_code, extract_error(resp.text, resp.status_code)
+                if is_bad_key(resp.status_code, resp.text) or resp.status_code >= 500:
+                    continue
+                break
+            candidate = (resp.json().get("candidates") or [{}])[0]
+            parts = (candidate.get("content") or {}).get("parts") or []
+            meta = candidate.get("groundingMetadata") or {}
+            sources = [c["web"] for c in meta.get("groundingChunks") or [] if c.get("web")]
+            return {
+                "answer": "".join(p.get("text", "") for p in parts if not p.get("thought")),
+                "queries": meta.get("webSearchQueries") or [],
+                "sources": [{"title": s.get("title") or "источник", "url": s.get("uri")} for s in sources],
+            }
+    return error_response(message, status, "api_error", "search_error")
+
+
+@app.post("/sandbox/run")
+async def sandbox_run(request: Request):
+    """Локальная изолированная песочница на сервере для выполнения кода"""
+    blocked = guard(request)
+    if blocked is not None:
+        return blocked
     try:
         body = await request.json()
         code = body.get("code") or body.get("script") or ""
@@ -396,6 +420,13 @@ async def stream_chat(url: str, body: dict, keys):
 
 MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
 MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
+TEXT_PART_TYPES = {"text", "input_text", "output_text", "summary_text"}
+IMAGE_PART_TYPES = {"image_url", "input_image", "image", "image_base64", "input_image_url"}
+FILE_PART_TYPES = {
+    "file", "input_file", "file_data", "file_url", "input_file_data", "attachment",
+    "document", "audio", "input_audio", "audio_url", "video", "input_video",
+}
+TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv", "application/x-yaml")
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -405,6 +436,172 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 
+def _part_text(part):
+    for key in ("text", "input_text", "content", "summary"):
+        value = part.get(key)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _part_url(part):
+    for key in ("image_url", "url", "file_url", "file_data", "file_data_url", "data", "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio"):
+        value = part.get(key)
+        if isinstance(value, dict):
+            value = _part_url(value)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _mime_of(url):
+    if not url.startswith("data:"):
+        return ""
+    head = url[5:].split(",", 1)[0]
+    return head.split(";", 1)[0].strip().lower()
+
+
+def _decode_text_data_url(url):
+    if not url.startswith("data:") or ";base64," not in url:
+        return ""
+    payload = url.split(";base64,", 1)[1]
+    try:
+        raw = base64.b64decode(payload + "===")
+    except Exception:
+        return ""
+    for encoding in ("utf-8", "cp1251", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except Exception:
+            continue
+    return ""
+
+
+def _part_name(part):
+    for key in ("filename", "name", "file_name", "title"):
+        value = part.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for key in ("file", "image_url", "file_data", "input_file", "document", "attachment"):
+        value = part.get(key)
+        if isinstance(value, dict):
+            found = _part_name(value)
+            if found:
+                return found
+    return ""
+
+
+def normalize_multimodal(body):
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if content is None or isinstance(content, str):
+            continue
+        if not isinstance(content, list):
+            message["content"] = str(content)
+            continue
+        parts = []
+        notes = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append({"type": "text", "text": part})
+                continue
+            if not isinstance(part, dict):
+                continue
+            kind = str(part.get("type") or "").strip().lower().replace("-", "_")
+            text = _part_text(part)
+            url = _part_url(part)
+            mime = _mime_of(url)
+            name = _part_name(part) or kind or "file"
+            if kind == "input_audio" and isinstance(part.get("input_audio"), dict):
+                parts.append(part)
+                continue
+            if kind in TEXT_PART_TYPES or (text and not url):
+                parts.append({"type": "text", "text": text})
+                continue
+            if kind in IMAGE_PART_TYPES and url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+                continue
+            if kind in FILE_PART_TYPES or url:
+                if not url:
+                    if text:
+                        parts.append({"type": "text", "text": text})
+                    else:
+                        notes.append(f"skipped attachment {name}: empty payload")
+                    continue
+                if mime.startswith(TEXTUAL_MIME):
+                    decoded = _decode_text_data_url(url)
+                    if decoded:
+                        parts.append({"type": "text", "text": f"--- {name} ---\n{decoded}"})
+                        continue
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+                continue
+            if text:
+                parts.append({"type": "text", "text": text})
+        if notes:
+            parts.append({"type": "text", "text": "[gateway] " + "; ".join(notes)})
+        if not parts:
+            parts.append({"type": "text", "text": ""})
+        message["content"] = parts
+    return body
+
+
+async def multipart_body(request: Request):
+    form = await request.form()
+    fields, uploads = {}, []
+    for key, value in form.multi_items():
+        if hasattr(value, "read"):
+            uploads.append((str(key), value))
+        else:
+            fields[str(key)] = value if isinstance(value, str) else str(value)
+    messages = []
+    raw_messages = fields.get("messages")
+    if raw_messages:
+        try:
+            parsed = json.loads(raw_messages)
+            if isinstance(parsed, dict):
+                parsed = parsed.get("messages") or []
+            if isinstance(parsed, list):
+                messages = [m for m in parsed if isinstance(m, dict)]
+        except Exception:
+            messages = []
+    attachments = []
+    for key, upload in uploads:
+        try:
+            data = await upload.read()
+        except Exception:
+            continue
+        if not data:
+            continue
+        name = getattr(upload, "filename", "") or key or "file"
+        if MAX_INLINE_FILE_BYTES > 0 and len(data) > MAX_INLINE_FILE_BYTES:
+            continue
+        mime = (getattr(upload, "content_type", "") or "").strip() or "application/octet-stream"
+        encoded = base64.b64encode(data).decode("ascii")
+        attachments.append({"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"}})
+    if attachments:
+        messages.append({"role": "user", "content": attachments})
+    prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
+    if not raw_messages and prompt:
+        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+    if not messages:
+        messages = [{"role": "user", "content": [{"type": "text", "text": ""}]}]
+    body = {"model": str(fields.get("model") or ""), "messages": messages}
+    if str(fields.get("stream", "")).strip().lower() in ("1", "true", "yes"):
+        body["stream"] = True
+    for key in ("temperature", "top_p", "max_tokens", "reasoning_effort"):
+        if key in fields:
+            try:
+                body[key] = json.loads(fields[key])
+            except Exception:
+                body[key] = fields[key]
+    return body
+
+
 async def read_chat_body(request: Request):
     try:
         raw = await request.body()
@@ -412,13 +609,17 @@ async def read_chat_body(request: Request):
         return None, error_response(f"Failed to read body: {exc.__class__.__name__}", 400)
     if MAX_BODY_BYTES > 0 and len(raw) > MAX_BODY_BYTES:
         return None, error_response("Payload too large", 413)
-    try:
-        body = json.loads(raw.decode("utf-8", "ignore"))
-    except Exception:
-        return None, error_response("Invalid JSON body", 400)
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        body = await multipart_body(request)
+    else:
+        try:
+            body = json.loads(raw.decode("utf-8", "ignore"))
+        except Exception:
+            return None, error_response("Invalid JSON body", 400)
     if not isinstance(body, dict):
         return None, error_response("JSON body must be an object", 400)
-    
+    body = normalize_multimodal(body)
     body = compact_context(body)
     process_reasoning_and_sandbox(body)
     return body, None
@@ -431,13 +632,11 @@ async def chat_handler(request: Request):
     body, failure = await read_chat_body(request)
     if failure is not None:
         return failure
-    
     model = str(body.get("model") or "")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
     url = f"{GEMINI_BASE}/chat/completions"
     stream = body.get("stream") is True
-    
     first_failure = None
     last_failure = None
     for candidate in candidates:
@@ -459,20 +658,65 @@ async def chat_handler(request: Request):
     return last_failure or error_response("No upstream response.", 502, "api_error", "upstream_error")
 
 
+async def fetch_gemini_models(client: httpx.AsyncClient):
+    models = []
+    for key in gemini_pool.order():
+        try:
+            resp = await client.get(GEMINI_MODELS_URL, params={"pageSize": 1000}, headers={"x-goog-api-key": key, "Accept": "application/json"})
+        except httpx.HTTPError:
+            continue
+        if is_bad_key(resp.status_code, resp.text):
+            continue
+        if resp.status_code != 200:
+            break
+        try:
+            payload = resp.json()
+        except Exception:
+            break
+        for item in payload.get("models", []) if isinstance(payload, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods") or []
+            if methods and "generateContent" not in methods:
+                continue
+            model_id = str(item.get("name") or "").strip()
+            if model_id.startswith("models/"):
+                model_id = model_id[7:]
+            if model_id:
+                models.append({"id": model_id, "created": 0, "owned_by": "google"})
+        if models:
+            break
+    if not models:
+        models = [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
+    return models
+
+
 async def models_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
-    models = [{"id": GEMINI_DEFAULT_MODEL, "object": "model", "created": 0, "owned_by": "google"}]
-    for m in GEMINI_FALLBACK_MODELS:
-        models.append({"id": m, "object": "model", "created": 0, "owned_by": "google"})
-    return JSONResponse(content={"object": "list", "data": models})
+    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        gathered = await fetch_gemini_models(client) if gemini_pool.keys else []
+    data, seen = [], set()
+    for item in gathered:
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"]})
+    return JSONResponse(content={"object": "list", "data": data})
 
 
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])
 app.add_api_route("/models", models_handler, methods=["GET"])
+
+
+try:
+    import anthropic_compat
+    anthropic_compat.register(app, chat_handler)
+except Exception as _anthropic_exc:
+    print("[anthropic_compat] disabled:", _anthropic_exc)
 
 
 if __name__ == "__main__":
