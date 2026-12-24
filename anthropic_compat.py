@@ -7,7 +7,7 @@ upstreams behind this proxy.
 
 Environment:
     ANTHROPIC_DEFAULT_MODEL   model used when the client asks for a claude-* id
-                              (default: gemini-2.5-flash)
+                              (default: GEMINI_DEFAULT_MODEL or gemini-3.5-flash)
     ANTHROPIC_MODEL_MAP       optional JSON map, e.g.
                               {"claude-sonnet-4-5": "gemini-2.5-pro"}
 """
@@ -23,7 +23,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import Request as ASGIRequest
 
-FALLBACK_MODEL = "gemini-2.5-flash"
+FALLBACK_MODEL = "gemini-3.5-flash"
 
 
 # --------------------------------------------------------------------------- #
@@ -90,7 +90,7 @@ def _resolve_model(requested: str) -> str:
     mapping = _json_loads(os.getenv("ANTHROPIC_MODEL_MAP", "") or "{}")
     if isinstance(mapping, dict) and name in mapping:
         return str(mapping[name])
-    default = (os.getenv("ANTHROPIC_DEFAULT_MODEL") or os.getenv("DEFAULT_MODEL") or FALLBACK_MODEL).strip()
+    default = (os.getenv("ANTHROPIC_DEFAULT_MODEL") or os.getenv("DEFAULT_MODEL") or os.getenv("GEMINI_DEFAULT_MODEL") or FALLBACK_MODEL).strip()
     low = name.lower()
     if not name or low.startswith("claude") or low.startswith("anthropic"):
         return default
@@ -169,7 +169,14 @@ def _convert_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                     }
                 )
             elif btype == "document":
-                parts.append({"type": "text", "text": _flatten_text(block.get("content") or block.get("source"))})
+                source = block.get("source") or {}
+                if source.get("type") in ("base64", "url"):
+                    doc = _image_block(block)
+                    if doc:
+                        parts.append(doc)
+                else:
+                    text = source.get("data") if source.get("type") == "text" else _flatten_text(block.get("content") or source.get("content"))
+                    parts.append({"type": "text", "text": text or ""})
 
         out.extend(tool_msgs)
         if parts:
@@ -414,11 +421,13 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
                                     "delta": {"type": "input_json_delta", "partial_json": arguments},
                                 },
                             )
-    finally:
-        if text_index is not None:
-            yield _sse("content_block_stop", {"type": "content_block_stop", "index": text_index})
-        for block_index in sorted(tool_blocks.values()):
-            yield _sse("content_block_stop", {"type": "content_block_stop", "index": block_index})
+    except Exception as exc:
+        yield _sse("error", {"type": "error", "error": {"type": "api_error", "message": str(exc)[:200]}})
+
+    if text_index is not None:
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": text_index})
+    for block_index in sorted(tool_blocks.values()):
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": block_index})
 
     yield _sse(
         "message_delta",
