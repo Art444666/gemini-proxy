@@ -1,4 +1,5 @@
 import base64
+import codecs
 import hmac
 import os
 import time
