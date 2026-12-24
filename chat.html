@@ -57,7 +57,7 @@ textarea{display:block;width:100%;resize:none;max-height:200px;field-sizing:cont
 <footer><div class="box">
 <div id="chips"></div>
 <textarea id="text" rows="1" placeholder="Чем могу помочь?"></textarea>
-<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><button id="send">↑</button></div>
+<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><label id="sbox" hidden><input type="checkbox" id="use" checked> Песочница</label><button id="send">↑</button></div>
 </div></footer>
 </div>
 <script>
@@ -74,12 +74,19 @@ function save(){
   catch{try{localStorage.setItem('chats',JSON.stringify(kept.map(c=>({...c,messages:c.messages.map(slim)}))))}catch{}}
 }
 const el=(tag,props)=>Object.assign(document.createElement(tag),props)
+const TOOLS=[{type:'function',function:{name:'run_bash',description:'Run a bash command in an isolated Linux sandbox. Files persist until the sandbox restarts. Timeout 120 seconds.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}]
+const clean=({cmd,content,...m})=>({...m,content:Array.isArray(content)?content.map(({label,...p})=>p):content})
 const show=c=>typeof c==='string'?c:c.map(p=>p.type==='text'?(p.label||p.text):'📎 '+p.file.filename).join('\n')
 function paint(box,role,content){
   if(role==='user'){box.textContent=show(content);return}
   if(!window.marked||!window.DOMPurify){box.style.whiteSpace='pre-wrap';box.textContent=content;return}
   box.innerHTML=DOMPurify.sanitize(marked.parse(content))
   box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:()=>navigator.clipboard.writeText(code)}))})
+}
+function output(m){
+  const box=el('details',{className:'m tools'})
+  box.append(el('summary',{textContent:'$ '+m.cmd}),el('pre',{textContent:m.content}))
+  $('log').append(box)
 }
 function bubble(role,content){
   const box=el('div',{className:'m '+role})
@@ -98,14 +105,14 @@ function render(){
   $('log').replaceChildren()
   document.querySelector('.app').classList.toggle('empty',!chat.messages.length)
   if(!chat.messages.length)$('log').textContent='Чем займёмся?'
-  chat.messages.forEach(m=>bubble(m.role,m.content))
+  chat.messages.forEach(m=>{if(m.role==='tool')output(m);else if(m.content)bubble(m.role,m.content)})
   const last=chat.messages.at(-1)
   if(last?.role==='assistant'){
     const tools=el('div',{className:'m tools'})
-    tools.append(el('button',{textContent:'⧉ Копировать',onclick:()=>navigator.clipboard.writeText(last.content)}),el('button',{textContent:'↻ Повторить',onclick:()=>{chat.messages.pop();render();reply()}}))
+    tools.append(el('button',{textContent:'⧉ Копировать',onclick:()=>navigator.clipboard.writeText(last.content)}),el('button',{textContent:'↻ Повторить',onclick:()=>{while(chat.messages.at(-1)?.role!=='user')chat.messages.pop();render();reply()}}))
     $('log').append(tools)
   }
-  if(last?.role==='user'&&!ctrl){
+  if((last?.role==='user'||last?.role==='tool')&&!ctrl){
     const tools=el('div',{className:'m tools'})
     tools.append(el('button',{textContent:'↻ Повторить',onclick:()=>{render();reply()}}))
     $('log').append(tools)
@@ -129,7 +136,8 @@ async function models(){
     $('token').hidden=!$('token').value
     document.querySelector('aside').classList.remove('open')
     const ids=(await r.json()).data.map(m=>m.id).filter(id=>/^(gemini|gemma)/.test(id)&&!/tts|image|embed|live|audio|robotics|computer-use/.test(id)).sort((a,b)=>b.startsWith('gemini')-a.startsWith('gemini')||b.localeCompare(a,undefined,{numeric:true}))
-    const fallback=(await (await fetch('/healthz')).json()).default_model
+    const health=await (await fetch('/healthz')).json(),fallback=health.default_model
+    $('sbox').hidden=!health.sandbox
     if(!ids.length)ids.push(fallback)
     select.replaceChildren(...ids.map(id=>new Option(id)))
     const saved=localStorage.getItem('model')
@@ -143,14 +151,13 @@ async function part(f){
   }
   return{type:'text',label:'📎 '+f.name,text:`--- ${f.name} ---\n${await f.text()}`}
 }
-async function reply(){
-  const box=bubble('assistant','…')
+async function ask(box,sandbox){
   let answer='',buf='',error=''
-  ctrl=new AbortController()
-  $('send').textContent='■'
+  const calls=[]
+  const system=sandbox?SYSTEM+' У тебя есть Linux-песочница: выполняй команды через run_bash и проверяй результат.':SYSTEM
   try{
-    const messages=[{role:'system',content:SYSTEM},...chat.messages.map(m=>({role:m.role,content:Array.isArray(m.content)?m.content.map(({label,...p})=>p):m.content}))]
-    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages})})
+    const messages=[{role:'system',content:system},...chat.messages.map(clean)]
+    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages,...(sandbox&&{tools:TOOLS})})})
     if(!r.ok){
       const raw=await r.text()
       let message=raw.slice(0,300)
@@ -169,15 +176,53 @@ async function reply(){
         let data
         try{data=JSON.parse(line.slice(5))}catch{continue}
         if(data.error)error='Ошибка: '+data.error.message
-        answer+=data.choices?.[0]?.delta?.content||''
+        const delta=data.choices?.[0]?.delta
+        answer+=delta?.content||''
+        for(const t of delta?.tool_calls||[]){
+          let call=t.id?calls.find(c=>c.id===t.id):calls.find(c=>c.index===t.index)||calls.at(-1)
+          if(!call)calls.push(call={id:t.id||'call_'+Date.now()+calls.length,index:t.index,type:'function',function:{name:'',arguments:''}})
+          if(t.function?.name)call.function.name=t.function.name
+          call.function.arguments+=t.function?.arguments||''
+          if(t.extra_content)call.extra_content=t.extra_content
+        }
       }
       const stick=$('log').scrollHeight-$('log').scrollTop-$('log').clientHeight<80
       paint(box,'assistant',answer||'…')
       if(stick)$('log').scrollTop=$('log').scrollHeight
     }
-    if(!answer&&!error)error='Модель вернула пустой ответ'
   }catch(e){if(e.name!=='AbortError')error='Ошибка: '+e.message}
-  if(answer)chat.messages.push({role:'assistant',content:answer})
+  return{answer,error,calls:error||ctrl.signal.aborted?[]:calls.map(({index,...c})=>c)}
+}
+async function run(command){
+  const r=await fetch('/sandbox/run',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({command})})
+  const d=await r.json()
+  return d.error?'Ошибка: '+d.error.message:`exit ${d.code}\n${d.output}`
+}
+async function reply(){
+  const sandbox=!$('sbox').hidden&&$('use').checked
+  let error=''
+  ctrl=new AbortController()
+  $('send').textContent='■'
+  for(let step=0;step<15&&!ctrl.signal.aborted;step++){
+    const box=bubble('assistant','…')
+    const result=await ask(box,sandbox)
+    error=result.error
+    const{answer,calls}=result
+    if(!calls.length){
+      if(answer)chat.messages.push({role:'assistant',content:answer})
+      else if(!error&&!ctrl.signal.aborted)error='Модель вернула пустой ответ'
+      break
+    }
+    chat.messages.push({role:'assistant',content:answer,tool_calls:calls})
+    for(const call of calls){
+      let command='',text
+      try{command=JSON.parse(call.function.arguments).command;text=await run(command)}
+      catch(e){text='Ошибка: '+(e.name==='AbortError'?'остановлено':e.message)}
+      chat.messages.push({role:'tool',tool_call_id:call.id,content:text,cmd:command})
+    }
+    save();render()
+    if(step===14)error='Достигнут лимит в 15 шагов, нажмите «Повторить», чтобы продолжить'
+  }
   ctrl=null
   $('send').textContent='↑'
   save();render()

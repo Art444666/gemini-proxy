@@ -152,7 +152,30 @@ async def health():
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
+        "sandbox": all(sandbox_config()),
     }
+
+
+def sandbox_config():
+    url, token, auth = ((os.getenv(n, "") or "").strip() for n in ("SANDBOX_URL", "SANDBOX_TOKEN", "PROXY_AUTH_TOKEN"))
+    return (url.rstrip("/"), token) if auth else ("", "")
+
+
+@app.post("/sandbox/run")
+async def sandbox_run(request: Request):
+    blocked = guard(request)
+    if blocked is not None:
+        return blocked
+    url, token = sandbox_config()
+    if not url or not token:
+        return error_response("Sandbox is not configured.", 503, "api_error", "no_sandbox")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(200.0)) as client:
+            resp = await client.post(f"{url}/run", content=await request.body(), headers=headers)
+        return JSONResponse(resp.json(), resp.status_code)
+    except (httpx.HTTPError, ValueError):
+        return error_response("Sandbox is unavailable, try again in a minute.", 502, "api_error", "sandbox_error")
 
 
 @app.get("/chat")
