@@ -1,4 +1,5 @@
 import base64
+import hmac
 import os
 import json
 import httpx
@@ -83,7 +84,7 @@ def guard(request: Request):
     expected = (os.getenv("PROXY_AUTH_TOKEN", "") or "").strip()
     if not expected:
         return None
-    if auth_token(request) != expected:
+    if not hmac.compare_digest(auth_token(request).encode(), expected.encode()):
         return error_response("Invalid API key provided.", 401, "invalid_request_error", "invalid_api_key")
     return None
 

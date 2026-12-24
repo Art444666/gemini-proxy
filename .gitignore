@@ -4,7 +4,7 @@ __pycache__/
 venv/
 .venv/
 *.log
-__pycache__/
-.DS_Store_*.py
+.DS_Store
+_*.py
 _*.txt
 _env.json
