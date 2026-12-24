@@ -334,6 +334,16 @@ def _convert_user_content(content):
     return parts or [{"text": ""}]
 
 
+def _merge_contents(contents):
+    merged = []
+    for c in contents:
+        if merged and merged[-1]["role"] == c["role"]:
+            merged[-1]["parts"].extend(c["parts"])
+        else:
+            merged.append({"role": c["role"], "parts": list(c["parts"])})
+    return merged
+
+
 def convert_to_native(body: dict):
     model = gemini_model(body.get("model") or "")
     thinking = supports_thinking(model)
@@ -389,7 +399,7 @@ def convert_to_native(body: dict):
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
-                part = {"functionCall": {"name": fn.get("name", ""), "args": args}}
+                part = {"functionCall": {"name": fn.get("name") or "", "args": args}}
                 sig = ((tc.get("extra_content") or {}).get("google") or {}).get("thought_signature") \
                       or tc.get("thought_signature")
                 if sig:
@@ -441,7 +451,7 @@ def convert_to_native(body: dict):
         if v is not None:
             gen_cfg[dst] = v
 
-    native = {"contents": contents, "generationConfig": gen_cfg}
+    native = {"contents": _merge_contents(contents), "generationConfig": gen_cfg}
     if system_text.strip():
         native["systemInstruction"] = {"parts": [{"text": system_text.strip()}]}
     if gemini_tools:
@@ -453,6 +463,22 @@ class NativeFallback(Exception):
     def __init__(self, status, text):
         self.status = status
         self.text = text
+
+
+def _is_auth_failure(status, text):
+    if status in (401, 402, 403):
+        return True
+    if status == 400 and any(s in (text or "") for s in ("API_KEY_INVALID", "API key not valid", "API key expired")):
+        return True
+    return False
+
+
+def _is_retryable(status, text):
+    if status in (429, 500, 502, 503, 504):
+        return True
+    if status == 400 and "RESOURCE_EXHAUSTED" in (text or ""):
+        return True
+    return False
 
 
 async def consume_native(stream_id: str, body: dict):
@@ -478,7 +504,9 @@ async def consume_native(stream_id: str, body: dict):
                         if resp.status_code >= 400:
                             text = (await resp.aread()).decode("utf-8", "ignore")
                             last_status, last_text = resp.status_code, text
-                            if is_bad_key(resp.status_code, text) or resp.status_code in (429, 500, 502, 503, 504):
+                            if _is_auth_failure(resp.status_code, text):
+                                continue
+                            if _is_retryable(resp.status_code, text):
                                 continue
                             raise NativeFallback(resp.status_code, text)
                         tool_index = 0
@@ -522,11 +550,10 @@ async def consume_native(stream_id: str, body: dict):
                                 elif part.get("functionCall"):
                                     fc = part["functionCall"] or {}
                                     tid = f"call_{uuid.uuid4().hex[:12]}"
-                                    args_obj = fc.get("args") or {}
-                                    args_str = json.dumps(args_obj, ensure_ascii=False)
+                                    args_str = json.dumps(fc.get("args") or {}, ensure_ascii=False)
                                     call_obj = {
                                         "index": tool_index, "id": tid, "type": "function",
-                                        "function": {"name": fc.get("name", ""), "arguments": args_str}
+                                        "function": {"name": fc.get("name") or "", "arguments": args_str}
                                     }
                                     eff_sig = sig or pending_sig
                                     if eff_sig:
@@ -558,12 +585,18 @@ async def consume_native(stream_id: str, body: dict):
 
         if emitted_any:
             return
-        attempt += 1
-        auth_err = last_status in (401, 402, 403) or (last_status == 400 and is_bad_key(400, last_text))
-        if auth_err and attempt > 5:
-            emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
-            return
-        wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
+        if _is_auth_failure(last_status, last_text):
+            attempt += 1
+            if attempt > 3:
+                emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
+                return
+            wait_s = 2.0 + random.random() * 1.0
+        else:
+            attempt += 1
+            if attempt > 200:
+                emit_error(st, f"Gave up after {attempt} attempts: {last_status}")
+                return
+            wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
         emit_gateway_retry(st, attempt, wait_s, f"{last_status}: {extract_error(last_text, last_status)}")
         await asyncio.sleep(wait_s)
 
@@ -579,7 +612,8 @@ async def consume_compat(stream_id: str, body: dict, candidates):
         if not keys:
             emit_error(st, "No Gemini API keys configured.")
             return
-        any_success = False
+
+        all_404 = True
 
         for candidate in candidates:
             if st.get("cancelled"):
@@ -587,6 +621,8 @@ async def consume_compat(stream_id: str, body: dict, candidates):
             b = dict(body)
             b["model"] = candidate
             b["stream"] = True
+            if not supports_thinking(candidate):
+                b.pop("reasoning_effort", None)
             candidate_not_found = False
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 for key in keys:
@@ -601,11 +637,13 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 if resp.status_code == 404:
                                     candidate_not_found = True
                                     break
-                                if is_bad_key(resp.status_code, text) or resp.status_code in (429, 500, 502, 503, 504):
+                                if _is_auth_failure(resp.status_code, text):
+                                    continue
+                                if _is_retryable(resp.status_code, text):
                                     continue
                                 emit_error(st, f"{resp.status_code}: {extract_error(text, resp.status_code)}")
                                 return
-                            any_success = True
+                            all_404 = False
                             buf = ""
                             async for chunk in resp.aiter_bytes():
                                 if st.get("cancelled"):
@@ -629,18 +667,25 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                         continue
             if candidate_not_found:
                 continue
+            all_404 = False
 
         if emitted_any:
             return
-        if not any_success and last_status == 404:
+        if all_404 and last_status == 404:
             emit_error(st, f"404: {extract_error(last_text, 404)}")
             return
-        attempt += 1
-        auth_err = last_status in (401, 402, 403) or (last_status == 400 and is_bad_key(400, last_text))
-        if auth_err and attempt > 5:
-            emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
-            return
-        wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
+        if _is_auth_failure(last_status, last_text):
+            attempt += 1
+            if attempt > 3:
+                emit_error(st, f"{last_status}: {extract_error(last_text, last_status)}")
+                return
+            wait_s = 2.0 + random.random() * 1.0
+        else:
+            attempt += 1
+            if attempt > 200:
+                emit_error(st, f"Gave up after {attempt} attempts")
+                return
+            wait_s = min(30.0, 1.5 * (2 ** min(attempt, 4))) + random.random() * 0.5
         emit_gateway_retry(st, attempt, wait_s, f"{last_status}: {extract_error(last_text, last_status)}")
         await asyncio.sleep(wait_s)
 
@@ -1180,11 +1225,15 @@ async def json_chat(url: str, body: dict, keys):
                     last_message = f"upstream connection failed: {exc.__class__.__name__}"
                     await asyncio.sleep(1.5 * (attempt + 1))
                     continue
-                if is_bad_key(resp.status_code, resp.text):
+                if resp.status_code in (401, 402, 403) or (
+                    resp.status_code == 400 and is_bad_key(400, resp.text)
+                ):
                     last_status = 401 if resp.status_code == 400 else resp.status_code
                     last_message = extract_error(resp.text, resp.status_code)
                     break
-                if resp.status_code >= 500 or resp.status_code == 429:
+                if resp.status_code in (429, 500, 502, 503, 504) or (
+                    resp.status_code == 400 and "RESOURCE_EXHAUSTED" in (resp.text or "")
+                ):
                     last_status = resp.status_code
                     last_message = extract_error(resp.text, resp.status_code)
                     await asyncio.sleep(2.0 * (attempt + 1))
