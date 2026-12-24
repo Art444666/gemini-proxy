@@ -1,4 +1,5 @@
 import base64
+import codecs
 import hmac
 import os
 import time
@@ -512,6 +513,7 @@ async def consume_native(stream_id: str, body: dict):
                         tool_index = 0
                         pending_sig = None
                         done_emitted = False
+                        last_usage = None
                         async for line in resp.aiter_lines():
                             if st.get("cancelled"):
                                 return
@@ -555,23 +557,28 @@ async def consume_native(stream_id: str, body: dict):
                                         "index": tool_index, "id": tid, "type": "function",
                                         "function": {"name": fc.get("name") or "", "arguments": args_str}
                                     }
-                                    eff_sig = sig or pending_sig
+                                    eff_sig = sig
                                     if eff_sig:
                                         call_obj["extra_content"] = {"google": {"thought_signature": eff_sig}}
-                                    pending_sig = None
                                     emit_delta(st, {"tool_calls": [call_obj]})
                                     emitted_any = True
                                     tool_index += 1
                             um = data.get("usageMetadata") or {}
-                            if um and not done_emitted:
-                                emit_usage(st, um)
-                                emitted_any = True
+                            if um:
+                                last_usage = um
                             fr = cand.get("finishReason")
                             if fr and not done_emitted:
                                 fr_str = "stop" if fr == "STOP" else ("length" if fr == "MAX_TOKENS" else str(fr).lower())
                                 emit_delta(st, {}, finish=fr_str)
+                                if last_usage:
+                                    emit_usage(st, last_usage)
+                                    last_usage = None
                                 emitted_any = True
                                 done_emitted = True
+                        if last_usage:
+                            emit_usage(st, last_usage)
+                            last_usage = None
+                            emitted_any = True
                         append_sse(st, "data: [DONE]\n\n")
                         return
                 except NativeFallback:
@@ -645,13 +652,14 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 return
                             all_404 = False
                             buf = ""
+                            decoder = codecs.getincrementaldecoder("utf-8")("ignore")
                             async for chunk in resp.aiter_bytes():
                                 if st.get("cancelled"):
                                     return
                                 if not chunk:
                                     continue
                                 emitted_any = True
-                                buf += chunk.decode("utf-8", "ignore")
+                                buf += decoder.decode(chunk)
                                 while "\n\n" in buf:
                                     event, buf = buf.split("\n\n", 1)
                                     if event.strip():

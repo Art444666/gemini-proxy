@@ -14,6 +14,7 @@ Environment:
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -352,6 +353,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
     finish_reason: Optional[str] = None
     input_tokens = output_tokens = 0
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("ignore")
 
     def stop_block() -> str:
         return _sse("content_block_stop", {"type": "content_block_stop", "index": index})
@@ -364,7 +366,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
 
     try:
         async for chunk in openai_response.body_iterator:
-            buffer += chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
+            buffer += decoder.decode(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk)
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
                 line = line.strip()
