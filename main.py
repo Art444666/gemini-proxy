@@ -565,9 +565,8 @@ async def consume_native(stream_id: str, body: dict):
                                     emitted_any = True
                                     tool_index += 1
                             um = data.get("usageMetadata") or {}
-                            if um and not done_emitted:
-                                emit_usage(st, um)
-                                emitted_any = True
+                            if um:
+                                last_usage = um
                             fr = cand.get("finishReason")
                             if fr and not done_emitted:
                                 fr_str = "stop" if fr == "STOP" else ("length" if fr == "MAX_TOKENS" else str(fr).lower())
