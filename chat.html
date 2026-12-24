@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>Gemini Chat</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -47,23 +47,56 @@ textarea{display:block;width:100%;resize:none;max-height:200px;field-sizing:cont
 #send{background:var(--accent);color:#fff;width:38px}
 #chips{color:var(--mute);font-size:13px;padding:0 6px}
 @media(max-width:700px){aside{position:fixed;inset:0 auto 0 0;z-index:2;display:none}aside.open{display:flex}#menu{display:block}}
+.in{animation:in .4s cubic-bezier(.2,.8,.2,1) both}.user.in{animation-name:in-right}
+.empty main,.empty footer{animation:in .5s both}
+@keyframes in{from{opacity:0;transform:translateY(18px) scale(.97)}}
+@keyframes in-right{from{opacity:0;transform:translateX(40px) scale(.95)}}
+button{touch-action:manipulation;transition:background .15s,transform .15s}button:active{transform:scale(.9)}
+.wait{font-size:0}
+.wait::after{content:'';display:block;width:8px;height:8px;margin:12px 22px;border-radius:50%;background:currentColor;color:var(--accent);animation:wave 1.1s infinite}
+@keyframes wave{0%,60%,100%{box-shadow:-16px 0,16px 0}15%{box-shadow:-16px -7px,16px 0}30%{transform:translateY(-7px);box-shadow:-16px 7px,16px 7px}45%{box-shadow:-16px 0,16px -7px}}
+.live:not(.wait)>:last-child::after{content:'▍';color:var(--accent);animation:blink .8s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.running::before,#reload.spin{animation:spin .8s linear infinite}
+.running::before{content:'';display:inline-block;width:12px;height:12px;margin-right:8px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%}
+@keyframes spin{to{transform:rotate(360deg)}}
+#send.busy{animation:ring 1.2s infinite}
+@keyframes ring{from{box-shadow:0 0 0 0 var(--accent)}to{box-shadow:0 0 0 10px transparent}}
+details[open]>pre{animation:in .3s both}
+#shade{display:none}
+@media(max-width:700px){
+aside{display:flex;width:min(300px,85vw);transform:translateX(-100%);visibility:hidden;transition:transform .3s,visibility .3s;padding-top:max(12px,env(safe-area-inset-top));padding-bottom:max(12px,env(safe-area-inset-bottom))}
+aside.open{transform:none;visibility:visible}
+#shade{display:block;position:fixed;inset:0;z-index:1;background:#0009;opacity:0;pointer-events:none;transition:opacity .3s}
+aside.open~#shade{opacity:1;pointer-events:auto}
+header{padding-top:max(10px,env(safe-area-inset-top))}
+#model{flex:1;max-width:none}
+button,#model,#sbox,#wbox{min-height:44px;min-width:44px}
+#sbox,#wbox{display:flex;align-items:center;gap:6px}
+textarea,#token,#model{font-size:16px}
+main{padding:16px 12px}footer{padding-left:8px;padding-right:8px}footer>div{margin-bottom:0}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+summary{cursor:pointer;padding:6px 0}.tools ul{margin:4px 0;padding-left:20px}.bad summary{color:#ff9b9b}
 </style>
 </head>
 <body>
 <aside><button id="new">＋ Новый чат</button><div id="list"></div><input id="token" type="password" placeholder="Токен прокси" hidden></aside>
+<div id="shade"></div>
 <div class="app">
 <header><button id="menu" title="Чаты">☰</button><select id="model" title="Модель"></select><button id="reload" title="Обновить список моделей">⟳</button></header>
 <main id="log"></main>
 <footer><div class="box">
 <div id="chips"></div>
 <textarea id="text" rows="1" placeholder="Чем могу помочь?"></textarea>
-<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><button id="send">↑</button></div>
+<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><label id="wbox"><input type="checkbox" id="web" checked> Поиск</label><label id="sbox" hidden><input type="checkbox" id="use" checked> Песочница</label><button id="send">↑</button></div>
 </div></footer>
 </div>
 <script>
 const $=id=>document.getElementById(id)
 const SYSTEM='Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. Если не уверен, скажи об этом.'
 let chats=[],chat,ctrl=null,busy=false
+const shown=new WeakSet()
 try{chats=JSON.parse(localStorage.getItem('chats'))||[]}catch{}
 $('token').value=localStorage.getItem('token')||''
 const auth=()=>({Authorization:'Bearer '+$('token').value.trim()})
@@ -74,12 +107,27 @@ function save(){
   catch{try{localStorage.setItem('chats',JSON.stringify(kept.map(c=>({...c,messages:c.messages.map(slim)}))))}catch{}}
 }
 const el=(tag,props)=>Object.assign(document.createElement(tag),props)
+const TOOLS=[{type:'function',function:{name:'run_bash',description:'Run a bash command in an isolated Linux sandbox. Files persist until the sandbox restarts. Timeout 120 seconds.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}]
+const SEARCH={type:'function',function:{name:'web_search',description:'Search the web with Google for current information. Returns a summary and source links.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}}
+const clean=({role,content,tool_calls,tool_call_id})=>({role,content:Array.isArray(content)?content.map(({label,...p})=>p):content,tool_calls,tool_call_id})
 const show=c=>typeof c==='string'?c:c.map(p=>p.type==='text'?(p.label||p.text):'📎 '+p.file.filename).join('\n')
 function paint(box,role,content){
   if(role==='user'){box.textContent=show(content);return}
   if(!window.marked||!window.DOMPurify){box.style.whiteSpace='pre-wrap';box.textContent=content;return}
   box.innerHTML=DOMPurify.sanitize(marked.parse(content))
-  box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:()=>navigator.clipboard.writeText(code)}))})
+  box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:async e=>{const b=e.target;await navigator.clipboard.writeText(code);b.textContent='Скопировано ✓';setTimeout(()=>b.textContent='Копировать',1500)}}))})
+}
+function output(m){
+  const box=el('details',{className:'m tools'+(m.ok===false?' bad':'')})
+  const title=(m.ok===false?'✗ ':'✓ ')+(m.kind==='web_search'?'🔎 Поиск: ':'$ ')+m.cmd+(m.ms?' · '+(m.ms/1000).toFixed(1)+' с':'')
+  box.append(el('summary',{textContent:title}),el('pre',{textContent:m.content}))
+  if(m.sources?.length){
+    const links=el('ul')
+    for(const s of m.sources)if(/^https?:/.test(s.url)){const item=el('li');item.append(el('a',{href:s.url,textContent:s.title,target:'_blank',rel:'noopener'}));links.append(item)}
+    box.append(links)
+  }
+  $('log').append(box)
+  return box
 }
 function bubble(role,content){
   const box=el('div',{className:'m '+role})
@@ -98,14 +146,18 @@ function render(){
   $('log').replaceChildren()
   document.querySelector('.app').classList.toggle('empty',!chat.messages.length)
   if(!chat.messages.length)$('log').textContent='Чем займёмся?'
-  chat.messages.forEach(m=>bubble(m.role,m.content))
+  chat.messages.forEach(m=>{
+    const node=m.role==='tool'?output(m):m.content&&bubble(m.role,m.content)
+    if(node&&!shown.has(m))node.classList.add('in')
+    shown.add(m)
+  })
   const last=chat.messages.at(-1)
   if(last?.role==='assistant'){
     const tools=el('div',{className:'m tools'})
-    tools.append(el('button',{textContent:'⧉ Копировать',onclick:()=>navigator.clipboard.writeText(last.content)}),el('button',{textContent:'↻ Повторить',onclick:()=>{chat.messages.pop();render();reply()}}))
+    tools.append(el('button',{textContent:'⧉ Копировать',onclick:()=>navigator.clipboard.writeText(last.content)}),el('button',{textContent:'↻ Повторить',onclick:()=>{while(chat.messages.at(-1)?.role!=='user')chat.messages.pop();render();reply()}}))
     $('log').append(tools)
   }
-  if(last?.role==='user'&&!ctrl){
+  if((last?.role==='user'||last?.role==='tool')&&!ctrl){
     const tools=el('div',{className:'m tools'})
     tools.append(el('button',{textContent:'↻ Повторить',onclick:()=>{render();reply()}}))
     $('log').append(tools)
@@ -122,6 +174,7 @@ function open(c){
 async function models(){
   const select=$('model'),note=text=>select.replaceChildren(new Option(text,''))
   note('Загрузка моделей…')
+  $('reload').classList.add('spin')
   try{
     const r=await fetch('/v1/models',{headers:auth()})
     if(r.status===401){$('token').hidden=false;document.querySelector('aside').classList.add('open');note('Нужен токен прокси');return}
@@ -129,12 +182,14 @@ async function models(){
     $('token').hidden=!$('token').value
     document.querySelector('aside').classList.remove('open')
     const ids=(await r.json()).data.map(m=>m.id).filter(id=>/^(gemini|gemma)/.test(id)&&!/tts|image|embed|live|audio|robotics|computer-use/.test(id)).sort((a,b)=>b.startsWith('gemini')-a.startsWith('gemini')||b.localeCompare(a,undefined,{numeric:true}))
-    const fallback=(await (await fetch('/healthz')).json()).default_model
+    const health=await (await fetch('/healthz')).json(),fallback=health.default_model
+    $('sbox').hidden=!health.sandbox
     if(!ids.length)ids.push(fallback)
     select.replaceChildren(...ids.map(id=>new Option(id)))
     const saved=localStorage.getItem('model')
     select.value=ids.includes(saved)?saved:ids.includes(fallback)?fallback:ids[0]
   }catch{note('Модели не загрузились, нажмите ⟳')}
+  finally{$('reload').classList.remove('spin')}
 }
 async function part(f){
   if(/^(image|audio|video)\/|pdf$/.test(f.type)){
@@ -143,14 +198,16 @@ async function part(f){
   }
   return{type:'text',label:'📎 '+f.name,text:`--- ${f.name} ---\n${await f.text()}`}
 }
-async function reply(){
-  const box=bubble('assistant','…')
+async function ask(box,sandbox){
   let answer='',buf='',error=''
-  ctrl=new AbortController()
-  $('send').textContent='■'
+  const calls=[]
+  const web=$('web').checked,tools=[...(sandbox?TOOLS:[]),...(web?[SEARCH]:[])]
+  let system=SYSTEM+' Сегодня '+new Date().toISOString().slice(0,10)+'.'
+  if(sandbox)system+=' У тебя есть Linux-песочница: выполняй команды через run_bash и проверяй результат.'
+  if(web)system+=' Для всего свежего и изменчивого (новости, версии, цены, даты) сначала вызывай web_search и давай ссылки на источники.'
   try{
-    const messages=[{role:'system',content:SYSTEM},...chat.messages.map(m=>({role:m.role,content:Array.isArray(m.content)?m.content.map(({label,...p})=>p):m.content}))]
-    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages})})
+    const messages=[{role:'system',content:system},...chat.messages.map(clean)]
+    const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages,...(tools.length&&{tools})})})
     if(!r.ok){
       const raw=await r.text()
       let message=raw.slice(0,300)
@@ -169,19 +226,80 @@ async function reply(){
         let data
         try{data=JSON.parse(line.slice(5))}catch{continue}
         if(data.error)error='Ошибка: '+data.error.message
-        answer+=data.choices?.[0]?.delta?.content||''
+        const delta=data.choices?.[0]?.delta
+        answer+=delta?.content||''
+        for(const t of delta?.tool_calls||[]){
+          let call=t.id?calls.find(c=>c.id===t.id):calls.find(c=>c.index===t.index)||calls.at(-1)
+          if(!call)calls.push(call={id:t.id||'call_'+Date.now()+calls.length,index:t.index,type:'function',function:{name:'',arguments:''}})
+          if(t.function?.name)call.function.name=t.function.name
+          call.function.arguments+=t.function?.arguments||''
+          if(t.extra_content)call.extra_content=t.extra_content
+        }
       }
       const stick=$('log').scrollHeight-$('log').scrollTop-$('log').clientHeight<80
       paint(box,'assistant',answer||'…')
+      box.classList.toggle('wait',!answer)
       if(stick)$('log').scrollTop=$('log').scrollHeight
     }
-    if(!answer&&!error)error='Модель вернула пустой ответ'
   }catch(e){if(e.name!=='AbortError')error='Ошибка: '+e.message}
-  if(answer)chat.messages.push({role:'assistant',content:answer})
+  return{answer,error,calls:error||ctrl.signal.aborted?[]:calls.map(({index,...c})=>c)}
+}
+async function run(name,args){
+  const search=name==='web_search'
+  const r=await fetch(search?'/search':'/sandbox/run',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(args)})
+  const d=await r.json()
+  if(d.error)return{ok:false,content:'Ошибка: '+d.error.message}
+  if(!search)return{ok:d.code===0,content:`exit ${d.code}\n${d.output}`}
+  const links=d.sources.map(s=>`- ${s.title}: ${s.url}`).join('\n')
+  return{ok:true,sources:d.sources,content:d.answer+(links?'\n\nИсточники:\n'+links:'\n\n(источники не получены, поиск мог не выполниться)')}
+}
+async function reply(){
+  const sandbox=!$('sbox').hidden&&$('use').checked
+  let error=''
+  ctrl=new AbortController()
+  $('send').textContent='■'
+  $('send').classList.add('busy')
+  for(let step=0;step<15&&!ctrl.signal.aborted;step++){
+    const box=bubble('assistant','…')
+    box.classList.add('in','wait','live')
+    $('log').scrollTop=$('log').scrollHeight
+    const result=await ask(box,sandbox)
+    error=result.error
+    const{answer,calls}=result
+    if(!calls.length){
+      if(answer){const message={role:'assistant',content:answer};shown.add(message);chat.messages.push(message)}
+      else if(!error&&!ctrl.signal.aborted)error='Модель вернула пустой ответ'
+      break
+    }
+    const message={role:'assistant',content:answer,tool_calls:calls}
+    shown.add(message);chat.messages.push(message)
+    box.classList.remove('wait','live')
+    if(!answer)box.remove()
+    for(const call of calls){
+      const name=call.function.name,status=el('div',{className:'m tools running in'}),started=Date.now()
+      let cmd='',result,timer
+      try{
+        const args=JSON.parse(call.function.arguments)
+        cmd=args.query||args.command
+        const tick=()=>status.textContent=(name==='web_search'?'Ищу в интернете: ':'Выполняю: ')+cmd.slice(0,80)+' · '+Math.round((Date.now()-started)/1000)+' с'
+        tick();timer=setInterval(tick,1000)
+        $('log').append(status);$('log').scrollTop=$('log').scrollHeight
+        result=await run(name,args)
+      }
+      catch(e){result={ok:false,content:'Ошибка: '+(e.name==='AbortError'?'остановлено':e.message)}}
+      clearInterval(timer);status.remove()
+      const done={role:'tool',tool_call_id:call.id,kind:name,cmd,ms:Date.now()-started,...result}
+      chat.messages.push(done);output(done).classList.add('in');shown.add(done)
+      $('log').scrollTop=$('log').scrollHeight
+    }
+    save();render()
+    if(step===14)error='Достигнут лимит в 15 шагов, нажмите «Повторить», чтобы продолжить'
+  }
   ctrl=null
   $('send').textContent='↑'
+  $('send').classList.remove('busy')
   save();render()
-  if(error){const box=bubble('assistant','');box.className='m error';box.textContent=error;$('log').scrollTop=$('log').scrollHeight}
+  if(error){const box=bubble('assistant','');box.className='m error in';box.textContent=error;$('log').scrollTop=$('log').scrollHeight}
 }
 async function send(){
   if(ctrl){ctrl.abort();return}
@@ -207,6 +325,11 @@ $('files').onchange=()=>$('chips').textContent=[...$('files').files].map(f=>'�
 $('text').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();if(!ctrl)send()}}
 $('token').onchange=()=>{localStorage.setItem('token',$('token').value.trim());models()}
 $('model').onchange=()=>localStorage.setItem('model',$('model').value)
+$('shade').onclick=$('log').onclick
+const grow=()=>{if(!CSS.supports('field-sizing','content')){$('text').style.height='auto';$('text').style.height=Math.min($('text').scrollHeight,200)+'px'}}
+$('text').oninput=grow
+$('send').addEventListener('click',()=>setTimeout(grow))
+window.visualViewport?.addEventListener('resize',()=>{if(visualViewport.scale===1){document.body.style.height=visualViewport.height+'px';scrollTo(0,0)}})
 open(chats[0])
 models()
 </script>
