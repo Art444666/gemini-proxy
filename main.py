@@ -4,7 +4,7 @@ import json
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -142,6 +142,11 @@ async def health():
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
     }
+
+
+@app.get("/chat")
+async def chat_page():
+    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html"))
 
 
 async def json_chat(url: str, body: dict, keys):
