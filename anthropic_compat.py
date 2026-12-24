@@ -24,6 +24,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import Request as ASGIRequest
 
 FALLBACK_MODEL = "gemini-3.5-flash"
+SIGNATURES: Dict[str, Any] = {}
+
+
+def _remember_signature(call_id: str, extra: Any) -> None:
+    if extra:
+        SIGNATURES[call_id] = extra
+        while len(SIGNATURES) > 2000:
+            SIGNATURES.pop(next(iter(SIGNATURES)))
 
 
 # --------------------------------------------------------------------------- #
@@ -138,6 +146,8 @@ def _convert_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                             },
                         }
                     )
+                    if tool_calls[-1]["id"] in SIGNATURES:
+                        tool_calls[-1]["extra_content"] = SIGNATURES[tool_calls[-1]["id"]]
             entry: Dict[str, Any] = {"role": "assistant", "content": "\n".join(t for t in texts if t)}
             if tool_calls:
                 entry["tool_calls"] = tool_calls
@@ -168,6 +178,12 @@ def _convert_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "content": _flatten_text(block.get("content")),
                     }
                 )
+                inner = block.get("content")
+                for item in inner if isinstance(inner, list) else []:
+                    if isinstance(item, dict) and item.get("type") == "image":
+                        img = _image_block(item)
+                        if img:
+                            parts.append(img)
             elif btype == "document":
                 source = block.get("source") or {}
                 if source.get("type") in ("base64", "url"):
@@ -240,8 +256,8 @@ def _build_chat_payload(payload: Dict[str, Any], model: str) -> Dict[str, Any]:
         body["temperature"] = payload["temperature"]
     if payload.get("top_p") is not None:
         body["top_p"] = payload["top_p"]
-    if payload.get("top_k") is not None:
-        body["top_k"] = payload["top_k"]
+    if body["stream"]:
+        body["stream_options"] = {"include_usage": True}
     if payload.get("stop_sequences"):
         body["stop"] = payload["stop_sequences"]
     tools = _convert_tools(payload.get("tools"))
@@ -276,10 +292,12 @@ def _openai_to_anthropic(data: Dict[str, Any], model: str, message_id: str) -> D
 
     for call in message.get("tool_calls") or []:
         fn = call.get("function") or {}
+        call_id = call.get("id") or _new_tool_id()
+        _remember_signature(call_id, call.get("extra_content"))
         content.append(
             {
                 "type": "tool_use",
-                "id": call.get("id") or _new_tool_id(),
+                "id": call_id,
                 "name": fn.get("name") or "tool",
                 "input": _json_loads(fn.get("arguments")),
             }
@@ -327,117 +345,89 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
         },
     )
 
-    text_index: Optional[int] = None
-    next_index = 0
-    tool_blocks: Dict[int, int] = {}
+    index = -1
+    current: Optional[Tuple] = None
+    has_tool = False
     finish_reason: Optional[str] = None
-    output_tokens = 0
+    input_tokens = output_tokens = 0
     buffer = ""
+
+    def stop_block() -> str:
+        return _sse("content_block_stop", {"type": "content_block_stop", "index": index})
+
+    def start_block(block: Dict[str, Any]) -> str:
+        return _sse("content_block_start", {"type": "content_block_start", "index": index, "content_block": block})
+
+    def delta_block(delta: Dict[str, Any]) -> str:
+        return _sse("content_block_delta", {"type": "content_block_delta", "index": index, "delta": delta})
 
     try:
         async for chunk in openai_response.body_iterator:
-            piece = chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
-            if not piece:
-                continue
-            buffer += piece
+            buffer += chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
                 line = line.strip()
-                if not line or not line.startswith("data:"):
-                    continue
-                raw = line[5:].strip()
-                if not raw or raw == "[DONE]":
+                if not line.startswith("data:"):
                     continue
                 try:
-                    obj = json.loads(raw)
+                    obj = json.loads(line[5:].strip())
                 except Exception:
                     continue
                 if obj.get("error"):
-                    yield _sse(
-                        "error",
-                        {
-                            "type": "error",
-                            "error": {"type": "api_error", "message": str(obj["error"])},
-                        },
-                    )
-                    continue
+                    yield _sse("error", {"type": "error", "error": {"type": "api_error", "message": str(obj["error"])}})
+                    return
                 usage = obj.get("usage") or {}
-                if usage:
-                    output_tokens = int(usage.get("completion_tokens") or output_tokens)
+                input_tokens = int(usage.get("prompt_tokens") or input_tokens)
+                output_tokens = int(usage.get("completion_tokens") or output_tokens)
                 for choice in obj.get("choices") or []:
                     delta = choice.get("delta") or {}
-                    if choice.get("finish_reason"):
-                        finish_reason = choice["finish_reason"]
+                    finish_reason = choice.get("finish_reason") or finish_reason
                     text_delta = delta.get("content")
                     if isinstance(text_delta, list):
                         text_delta = _flatten_text(text_delta)
                     if text_delta:
-                        if text_index is None:
-                            text_index = next_index
-                            next_index += 1
-                            yield _sse(
-                                "content_block_start",
-                                {
-                                    "type": "content_block_start",
-                                    "index": text_index,
-                                    "content_block": {"type": "text", "text": ""},
-                                },
-                            )
-                        yield _sse(
-                            "content_block_delta",
-                            {
-                                "type": "content_block_delta",
-                                "index": text_index,
-                                "delta": {"type": "text_delta", "text": text_delta},
-                            },
-                        )
+                        if current is None or current[0] != "text":
+                            if current:
+                                yield stop_block()
+                            index += 1
+                            current = ("text",)
+                            yield start_block({"type": "text", "text": ""})
+                        yield delta_block({"type": "text_delta", "text": text_delta})
                     for call in delta.get("tool_calls") or []:
-                        key = call.get("index", 0)
                         fn = call.get("function") or {}
-                        if key not in tool_blocks:
-                            block_index = next_index
-                            next_index += 1
-                            tool_blocks[key] = block_index
-                            yield _sse(
-                                "content_block_start",
-                                {
-                                    "type": "content_block_start",
-                                    "index": block_index,
-                                    "content_block": {
-                                        "type": "tool_use",
-                                        "id": call.get("id") or _new_tool_id(),
-                                        "name": fn.get("name") or "tool",
-                                        "input": {},
-                                    },
-                                },
-                            )
-                        arguments = fn.get("arguments")
-                        if arguments:
-                            yield _sse(
-                                "content_block_delta",
-                                {
-                                    "type": "content_block_delta",
-                                    "index": tool_blocks[key],
-                                    "delta": {"type": "input_json_delta", "partial_json": arguments},
-                                },
-                            )
+                        position, call_id = call.get("index"), call.get("id")
+                        if (
+                            current is None
+                            or current[0] != "tool"
+                            or (call_id and call_id != current[2])
+                            or (position is not None and position != current[1])
+                        ):
+                            if current:
+                                yield stop_block()
+                            index += 1
+                            call_id = call_id or _new_tool_id()
+                            current = ("tool", position, call_id)
+                            has_tool = True
+                            yield start_block({"type": "tool_use", "id": call_id, "name": fn.get("name") or "tool", "input": {}})
+                        _remember_signature(current[2], call.get("extra_content"))
+                        if fn.get("arguments"):
+                            yield delta_block({"type": "input_json_delta", "partial_json": fn["arguments"]})
     except Exception as exc:
         yield _sse("error", {"type": "error", "error": {"type": "api_error", "message": str(exc)[:200]}})
+        return
 
-    if text_index is not None:
-        yield _sse("content_block_stop", {"type": "content_block_stop", "index": text_index})
-    for block_index in sorted(tool_blocks.values()):
-        yield _sse("content_block_stop", {"type": "content_block_stop", "index": block_index})
+    if current:
+        yield stop_block()
 
     yield _sse(
         "message_delta",
         {
             "type": "message_delta",
             "delta": {
-                "stop_reason": _map_stop_reason(finish_reason, bool(tool_blocks)),
+                "stop_reason": _map_stop_reason(finish_reason, has_tool),
                 "stop_sequence": None,
             },
-            "usage": {"output_tokens": output_tokens},
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
         },
     )
     yield _sse("message_stop", {"type": "message_stop"})
@@ -540,7 +530,8 @@ def register(app: Any, chat_handler: Any) -> None:
                 message = str(detail)
             if not message:
                 message = f"upstream returned HTTP {status}"
-            err_type = "invalid_request_error" if status < 500 else "api_error"
+            known = {401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error", 503: "overloaded_error"}
+            err_type = known.get(status, "invalid_request_error" if status < 500 else "api_error")
             return _error(status, err_type, message)
 
         if chat_body["stream"]:

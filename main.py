@@ -106,24 +106,34 @@ def gemini_model(model: str) -> str:
             name = name[len(prefix):].strip()
             low = name.lower()
             break
-    if low.startswith("gemini"):
+    if low.startswith(("gemini", "gemma")):
         return name
     return GEMINI_DEFAULT_MODEL
 
 
 def is_upstream_failure(result) -> bool:
-    if isinstance(result, JSONResponse):
-        return result.status_code in RETRY_STATUS or result.status_code >= 500
-    return False
+    status = getattr(result, "status_code", 200)
+    return status in RETRY_STATUS or status >= 500
 
 
 def is_model_not_found(result) -> bool:
-    return isinstance(result, JSONResponse) and result.status_code == 404
+    return getattr(result, "status_code", 200) == 404
+
+
+def add_thought_signatures(body):
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        calls = message.get("tool_calls")
+        if calls and isinstance(calls[0], dict) and not calls[0].get("extra_content"):
+            calls[0]["extra_content"] = {"google": {"thought_signature": "skip_thought_signature_validator"}}
 
 
 def extract_error(text: str, status: int):
     try:
         payload = json.loads(text)
+        if isinstance(payload, list) and payload:
+            payload = payload[0]
         if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
             return payload["error"].get("message") or text[:400]
         if isinstance(payload, dict) and isinstance(payload.get("error"), str):
@@ -164,6 +174,8 @@ async def json_chat(url: str, body: dict, keys):
                 last_status = 401 if resp.status_code == 400 else resp.status_code
                 last_message = extract_error(resp.text, resp.status_code)
                 continue
+            if resp.status_code >= 400:
+                return error_response(extract_error(resp.text, resp.status_code), resp.status_code, "api_error", "upstream_error")
             media = resp.headers.get("content-type", "application/json")
             return Response(content=resp.content, status_code=resp.status_code, media_type=media)
     status = last_status if last_status in RETRY_STATUS else 502
@@ -193,15 +205,9 @@ async def stream_chat(url: str, body: dict, keys):
                 last_message = extract_error(text, resp.status_code)
                 await resp.aclose()
                 continue
-            try:
-                payload = json.loads(text)
-            except Exception:
-                text, payload = f"upstream returned {resp.status_code}", None
             await resp.aclose()
             await client.aclose()
-            if payload is not None:
-                return JSONResponse(status_code=resp.status_code, content=payload)
-            return error_response(text, resp.status_code, "api_error", "upstream_error")
+            return error_response(extract_error(text, resp.status_code), resp.status_code, "api_error", "upstream_error")
         upstream = resp
         break
 
@@ -215,8 +221,9 @@ async def stream_chat(url: str, body: dict, keys):
             async for chunk in upstream.aiter_bytes():
                 if chunk:
                     yield chunk
-        except httpx.HTTPError:
-            return
+        except httpx.HTTPError as exc:
+            error = {"error": {"message": f"upstream stream broken: {exc.__class__.__name__}", "type": "api_error"}}
+            yield f"\n\ndata: {json.dumps(error)}\n\n".encode()
         finally:
             try:
                 await upstream.aclose()
@@ -346,6 +353,9 @@ def normalize_multimodal(body):
             url = _part_url(part)
             mime = _mime_of(url)
             name = _part_name(part) or kind or "file"
+            if kind == "input_audio" and isinstance(part.get("input_audio"), dict):
+                parts.append(part)
+                continue
             if kind in TEXT_PART_TYPES or (text and not url):
                 parts.append({"type": "text", "text": text})
                 continue
@@ -422,9 +432,14 @@ async def multipart_body(request: Request):
         )
     if attachments:
         messages.append({"role": "user", "content": attachments})
+    prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
+    if not raw_messages and prompt:
+        if attachments:
+            attachments.insert(0, {"type": "text", "text": prompt})
+        else:
+            messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
     if not messages:
-        prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
-        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+        messages = [{"role": "user", "content": [{"type": "text", "text": ""}]}]
     body = {
         "model": str(fields.get("model") or fields.get("model_name") or ""),
         "messages": messages,
@@ -502,6 +517,7 @@ async def chat_handler(request: Request):
     if failure is not None:
         return failure
     model = str(body.get("model") or "")
+    add_thought_signatures(body)
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
     url = f"{GEMINI_BASE}/chat/completions"
@@ -533,7 +549,7 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
         try:
             resp = await client.get(
                 GEMINI_MODELS_URL,
-                params={"key": key, "pageSize": 200},
+                params={"pageSize": 1000},
                 headers={"x-goog-api-key": key, "Accept": "application/json"},
             )
         except httpx.HTTPError:
