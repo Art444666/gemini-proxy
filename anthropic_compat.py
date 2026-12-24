@@ -353,6 +353,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
     finish_reason: Optional[str] = None
     input_tokens = output_tokens = 0
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")("ignore")
 
     def stop_block() -> str:
         return _sse("content_block_stop", {"type": "content_block_stop", "index": index})
