@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>Gemini Chat</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -47,10 +47,41 @@ textarea{display:block;width:100%;resize:none;max-height:200px;field-sizing:cont
 #send{background:var(--accent);color:#fff;width:38px}
 #chips{color:var(--mute);font-size:13px;padding:0 6px}
 @media(max-width:700px){aside{position:fixed;inset:0 auto 0 0;z-index:2;display:none}aside.open{display:flex}#menu{display:block}}
+.in{animation:in .4s cubic-bezier(.2,.8,.2,1) both}.user.in{animation-name:in-right}
+.empty main,.empty footer{animation:in .5s both}
+@keyframes in{from{opacity:0;transform:translateY(18px) scale(.97)}}
+@keyframes in-right{from{opacity:0;transform:translateX(40px) scale(.95)}}
+button{touch-action:manipulation;transition:background .15s,transform .15s}button:active{transform:scale(.9)}
+.wait{font-size:0}
+.wait::after{content:'';display:block;width:8px;height:8px;margin:12px 22px;border-radius:50%;background:currentColor;color:var(--accent);animation:wave 1.1s infinite}
+@keyframes wave{0%,60%,100%{box-shadow:-16px 0,16px 0}15%{box-shadow:-16px -7px,16px 0}30%{transform:translateY(-7px);box-shadow:-16px 7px,16px 7px}45%{box-shadow:-16px 0,16px -7px}}
+.live:not(.wait)>:last-child::after{content:'▍';color:var(--accent);animation:blink .8s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.running::before,#reload.spin{animation:spin .8s linear infinite}
+.running::before{content:'';display:inline-block;width:12px;height:12px;margin-right:8px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%}
+@keyframes spin{to{transform:rotate(360deg)}}
+#send.busy{animation:ring 1.2s infinite}
+@keyframes ring{from{box-shadow:0 0 0 0 var(--accent)}to{box-shadow:0 0 0 10px transparent}}
+details[open]>pre{animation:in .3s both}
+#shade{display:none}
+@media(max-width:700px){
+aside{display:flex;width:min(300px,85vw);transform:translateX(-100%);visibility:hidden;transition:transform .3s,visibility .3s;padding-top:max(12px,env(safe-area-inset-top));padding-bottom:max(12px,env(safe-area-inset-bottom))}
+aside.open{transform:none;visibility:visible}
+#shade{display:block;position:fixed;inset:0;z-index:1;background:#0009;opacity:0;pointer-events:none;transition:opacity .3s}
+aside.open~#shade{opacity:1;pointer-events:auto}
+header{padding-top:max(10px,env(safe-area-inset-top))}
+#model{flex:1;max-width:none}
+button,#model,#sbox{min-height:44px;min-width:44px}
+#sbox{display:flex;align-items:center;gap:6px}
+textarea,#token,#model{font-size:16px}
+main{padding:16px 12px}footer{padding-left:8px;padding-right:8px}footer>div{margin-bottom:0}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <aside><button id="new">＋ Новый чат</button><div id="list"></div><input id="token" type="password" placeholder="Токен прокси" hidden></aside>
+<div id="shade"></div>
 <div class="app">
 <header><button id="menu" title="Чаты">☰</button><select id="model" title="Модель"></select><button id="reload" title="Обновить список моделей">⟳</button></header>
 <main id="log"></main>
@@ -64,6 +95,7 @@ textarea{display:block;width:100%;resize:none;max-height:200px;field-sizing:cont
 const $=id=>document.getElementById(id)
 const SYSTEM='Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. Если не уверен, скажи об этом.'
 let chats=[],chat,ctrl=null,busy=false
+const shown=new WeakSet()
 try{chats=JSON.parse(localStorage.getItem('chats'))||[]}catch{}
 $('token').value=localStorage.getItem('token')||''
 const auth=()=>({Authorization:'Bearer '+$('token').value.trim()})
@@ -81,12 +113,13 @@ function paint(box,role,content){
   if(role==='user'){box.textContent=show(content);return}
   if(!window.marked||!window.DOMPurify){box.style.whiteSpace='pre-wrap';box.textContent=content;return}
   box.innerHTML=DOMPurify.sanitize(marked.parse(content))
-  box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:()=>navigator.clipboard.writeText(code)}))})
+  box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:async e=>{const b=e.target;await navigator.clipboard.writeText(code);b.textContent='Скопировано ✓';setTimeout(()=>b.textContent='Копировать',1500)}}))})
 }
 function output(m){
   const box=el('details',{className:'m tools'})
   box.append(el('summary',{textContent:'$ '+m.cmd}),el('pre',{textContent:m.content}))
   $('log').append(box)
+  return box
 }
 function bubble(role,content){
   const box=el('div',{className:'m '+role})
@@ -105,7 +138,11 @@ function render(){
   $('log').replaceChildren()
   document.querySelector('.app').classList.toggle('empty',!chat.messages.length)
   if(!chat.messages.length)$('log').textContent='Чем займёмся?'
-  chat.messages.forEach(m=>{if(m.role==='tool')output(m);else if(m.content)bubble(m.role,m.content)})
+  chat.messages.forEach(m=>{
+    const node=m.role==='tool'?output(m):m.content&&bubble(m.role,m.content)
+    if(node&&!shown.has(m))node.classList.add('in')
+    shown.add(m)
+  })
   const last=chat.messages.at(-1)
   if(last?.role==='assistant'){
     const tools=el('div',{className:'m tools'})
@@ -129,6 +166,7 @@ function open(c){
 async function models(){
   const select=$('model'),note=text=>select.replaceChildren(new Option(text,''))
   note('Загрузка моделей…')
+  $('reload').classList.add('spin')
   try{
     const r=await fetch('/v1/models',{headers:auth()})
     if(r.status===401){$('token').hidden=false;document.querySelector('aside').classList.add('open');note('Нужен токен прокси');return}
@@ -143,6 +181,7 @@ async function models(){
     const saved=localStorage.getItem('model')
     select.value=ids.includes(saved)?saved:ids.includes(fallback)?fallback:ids[0]
   }catch{note('Модели не загрузились, нажмите ⟳')}
+  finally{$('reload').classList.remove('spin')}
 }
 async function part(f){
   if(/^(image|audio|video)\/|pdf$/.test(f.type)){
@@ -188,6 +227,7 @@ async function ask(box,sandbox){
       }
       const stick=$('log').scrollHeight-$('log').scrollTop-$('log').clientHeight<80
       paint(box,'assistant',answer||'…')
+      box.classList.toggle('wait',!answer)
       if(stick)$('log').scrollTop=$('log').scrollHeight
     }
   }catch(e){if(e.name!=='AbortError')error='Ошибка: '+e.message}
@@ -203,30 +243,45 @@ async function reply(){
   let error=''
   ctrl=new AbortController()
   $('send').textContent='■'
+  $('send').classList.add('busy')
   for(let step=0;step<15&&!ctrl.signal.aborted;step++){
     const box=bubble('assistant','…')
+    box.classList.add('in','wait','live')
+    $('log').scrollTop=$('log').scrollHeight
     const result=await ask(box,sandbox)
     error=result.error
     const{answer,calls}=result
     if(!calls.length){
-      if(answer)chat.messages.push({role:'assistant',content:answer})
+      if(answer){const message={role:'assistant',content:answer};shown.add(message);chat.messages.push(message)}
       else if(!error&&!ctrl.signal.aborted)error='Модель вернула пустой ответ'
       break
     }
-    chat.messages.push({role:'assistant',content:answer,tool_calls:calls})
+    const message={role:'assistant',content:answer,tool_calls:calls}
+    shown.add(message);chat.messages.push(message)
+    box.classList.remove('wait','live')
+    if(!answer)box.remove()
     for(const call of calls){
       let command='',text
-      try{command=JSON.parse(call.function.arguments).command;text=await run(command)}
+      const status=el('div',{className:'m tools running in'})
+      try{
+        command=JSON.parse(call.function.arguments).command
+        status.textContent='Выполняю: '+command.slice(0,80)
+        $('log').append(status);$('log').scrollTop=$('log').scrollHeight
+        text=await run(command)
+      }
       catch(e){text='Ошибка: '+(e.name==='AbortError'?'остановлено':e.message)}
+      status.remove()
       chat.messages.push({role:'tool',tool_call_id:call.id,content:text,cmd:command})
+      $('log').append(output(chat.messages.at(-1)));shown.add(chat.messages.at(-1))
     }
     save();render()
     if(step===14)error='Достигнут лимит в 15 шагов, нажмите «Повторить», чтобы продолжить'
   }
   ctrl=null
   $('send').textContent='↑'
+  $('send').classList.remove('busy')
   save();render()
-  if(error){const box=bubble('assistant','');box.className='m error';box.textContent=error;$('log').scrollTop=$('log').scrollHeight}
+  if(error){const box=bubble('assistant','');box.className='m error in';box.textContent=error;$('log').scrollTop=$('log').scrollHeight}
 }
 async function send(){
   if(ctrl){ctrl.abort();return}
@@ -252,6 +307,11 @@ $('files').onchange=()=>$('chips').textContent=[...$('files').files].map(f=>'�
 $('text').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){e.preventDefault();if(!ctrl)send()}}
 $('token').onchange=()=>{localStorage.setItem('token',$('token').value.trim());models()}
 $('model').onchange=()=>localStorage.setItem('model',$('model').value)
+$('shade').onclick=$('log').onclick
+const grow=()=>{if(!CSS.supports('field-sizing','content')){$('text').style.height='auto';$('text').style.height=Math.min($('text').scrollHeight,200)+'px'}}
+$('text').oninput=grow
+$('send').addEventListener('click',()=>setTimeout(grow))
+window.visualViewport?.addEventListener('resize',()=>{if(visualViewport.scale===1){document.body.style.height=visualViewport.height+'px';scrollTo(0,0)}})
 open(chats[0])
 models()
 </script>
