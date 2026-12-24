@@ -7,64 +7,77 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <style>
-:root{--bg:#141519;--side:#0f1013;--card:#1f2127;--line:#31343d;--text:#e9eaee;--mute:#8d91a0;--accent:#6c8cff}
+:root{--bg:#131418;--side:#0c0d10;--card:#1d1f26;--line:#2c2f39;--text:#eceef3;--mute:#8b90a0;--accent:#7c8cff}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;height:100dvh;display:flex;background:var(--bg);color:var(--text);font:15px/1.65 system-ui,sans-serif}
 button,select,textarea,input{font:inherit;color:inherit;background:none;border:0;outline:0}
-button{cursor:pointer;border-radius:8px;padding:6px 10px}
+button{cursor:pointer;border-radius:10px;padding:7px 12px;transition:background .15s}
 button:hover{background:var(--line)}
-aside{width:260px;background:var(--side);display:flex;flex-direction:column;padding:10px;gap:8px}
+button:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+aside{width:264px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px;gap:8px}
+#new{border:1px solid var(--line);text-align:left}
 #list{flex:1;overflow:auto}
-.row{display:flex;border-radius:8px}
+.row{display:flex;border-radius:10px;margin-bottom:2px}
 .row.on{background:var(--card)}
 .row button:first-child{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#token{border:1px solid var(--line);border-radius:8px;padding:8px}
+#token{border:1px solid var(--accent);border-radius:10px;padding:9px 12px}
 .app{flex:1;display:flex;flex-direction:column;min-width:0}
-#menu{display:none;align-self:flex-start;margin:8px}
-main{flex:1;overflow:auto;padding:20px 16px}
-.empty main{flex:0;margin-top:auto;text-align:center;font:30px Georgia,serif}
-.empty footer{margin-bottom:auto}
-.m,footer>div{max-width:760px;margin:0 auto 18px;overflow-wrap:anywhere}
-.user{background:var(--card);border-radius:16px;padding:10px 16px;white-space:pre-wrap;width:fit-content;margin-right:max(0px,calc(50% - 380px))}
-.tools{color:var(--mute);font-size:13px}
-pre{position:relative;background:var(--side);border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto}
-pre button{position:absolute;top:6px;right:6px;font-size:12px;background:var(--card)}
-table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:4px 10px}
-footer{padding:0 16px 14px}
-.box{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:10px 12px}
-.box:focus-within{border-color:var(--accent)}
-textarea{width:100%;resize:none;max-height:200px;field-sizing:content}
-.bar{display:flex;gap:6px;align-items:center}
-#model{margin-left:auto;color:var(--mute);max-width:45%}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+#menu{display:none}
+#model{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px;max-width:75%;min-width:0}
 option{background:var(--card)}
-#send{background:var(--accent);color:#fff}
-#chips{color:var(--mute);font-size:13px}
+main{flex:1;overflow:auto;padding:24px 16px}
+.empty main{flex:0;margin-top:auto;text-align:center;font:32px Georgia,serif}
+.empty footer{margin-bottom:auto}
+.m,footer>div{max-width:780px;margin:0 auto 18px;overflow-wrap:anywhere}
+.user{background:var(--card);border-radius:18px;padding:10px 16px;white-space:pre-wrap;width:fit-content;max-width:min(780px,90%);margin-right:max(0px,calc(50% - 390px))}
+.error{color:#ff9b9b;border:1px solid #6b3136;background:#2a1a1d;border-radius:12px;padding:10px 14px}
+.tools{color:var(--mute);font-size:13px}
+pre{position:relative;background:var(--side);border:1px solid var(--line);border-radius:12px;padding:40px 14px 14px;overflow:auto}
+pre button{position:absolute;top:6px;right:6px;font-size:12px;background:var(--card)}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.92em}
+table{display:block;overflow:auto;border-collapse:collapse}td,th{border:1px solid var(--line);padding:5px 12px}
+a{color:var(--accent)}img{max-width:100%}
+footer{padding:0 16px max(14px,env(safe-area-inset-bottom))}
+.box{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:12px}
+.box:focus-within{border-color:var(--accent)}
+textarea{display:block;width:100%;resize:none;max-height:200px;field-sizing:content;padding:2px 6px 8px}
+.bar{display:flex;justify-content:space-between;align-items:center}
+#send{background:var(--accent);color:#fff;width:38px}
+#chips{color:var(--mute);font-size:13px;padding:0 6px}
 @media(max-width:700px){aside{position:fixed;inset:0 auto 0 0;z-index:2;display:none}aside.open{display:flex}#menu{display:block}}
 </style>
 </head>
 <body>
-<aside><button id="new">＋ Новый чат</button><div id="list"></div><input id="token" type="password" placeholder="Токен прокси"></aside>
+<aside><button id="new">＋ Новый чат</button><div id="list"></div><input id="token" type="password" placeholder="Токен прокси" hidden></aside>
 <div class="app">
-<button id="menu">☰</button>
+<header><button id="menu" title="Чаты">☰</button><select id="model" title="Модель"></select><button id="reload" title="Обновить список моделей">⟳</button></header>
 <main id="log"></main>
 <footer><div class="box">
 <div id="chips"></div>
 <textarea id="text" rows="1" placeholder="Чем могу помочь?"></textarea>
-<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><select id="model"></select><button id="send">↑</button></div>
+<div class="bar"><button id="attach" title="Добавить файлы">＋</button><input id="files" type="file" multiple hidden><button id="send">↑</button></div>
 </div></footer>
 </div>
 <script>
 const $=id=>document.getElementById(id)
 const SYSTEM='Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. Если не уверен, скажи об этом.'
-let chats=[],chat,ctrl=null
+let chats=[],chat,ctrl=null,busy=false
 try{chats=JSON.parse(localStorage.getItem('chats'))||[]}catch{}
 $('token').value=localStorage.getItem('token')||''
 const auth=()=>({Authorization:'Bearer '+$('token').value.trim()})
-const save=()=>{try{localStorage.setItem('chats',JSON.stringify(chats.filter(c=>c.messages.length)))}catch{}}
+const slim=m=>Array.isArray(m.content)?{...m,content:m.content.map(p=>p.type==='file'?{type:'text',text:'📎 '+p.file.filename+' (файл не сохранён)'}:p)}:m
+function save(){
+  const kept=chats.filter(c=>c.messages.length)
+  try{localStorage.setItem('chats',JSON.stringify(kept))}
+  catch{try{localStorage.setItem('chats',JSON.stringify(kept.map(c=>({...c,messages:c.messages.map(slim)}))))}catch{}}
+}
 const el=(tag,props)=>Object.assign(document.createElement(tag),props)
 const show=c=>typeof c==='string'?c:c.map(p=>p.type==='text'?(p.label||p.text):'📎 '+p.file.filename).join('\n')
 function paint(box,role,content){
   if(role==='user'){box.textContent=show(content);return}
+  if(!window.marked||!window.DOMPurify){box.style.whiteSpace='pre-wrap';box.textContent=content;return}
   box.innerHTML=DOMPurify.sanitize(marked.parse(content))
   box.querySelectorAll('pre').forEach(pre=>{const code=pre.innerText;pre.append(el('button',{textContent:'Копировать',onclick:()=>navigator.clipboard.writeText(code)}))})
 }
@@ -107,13 +120,21 @@ function open(c){
   list();render()
 }
 async function models(){
-  const r=await fetch('/v1/models',{headers:auth()}).catch(()=>({ok:false}))
-  if(!r.ok){$('model').replaceChildren(new Option('Введите токен',''));return}
-  const data=(await r.json()).data.filter(m=>m.id.startsWith('gemini')&&!/tts|image|embed|live|audio/.test(m.id))
-  const fallback=(await (await fetch('/healthz')).json()).default_model
-  $('model').replaceChildren(...data.map(m=>new Option(m.id)))
-  const saved=localStorage.getItem('model')
-  $('model').value=data.some(m=>m.id===saved)?saved:data.some(m=>m.id===fallback)?fallback:data[0]?.id
+  const select=$('model'),note=text=>select.replaceChildren(new Option(text,''))
+  note('Загрузка моделей…')
+  try{
+    const r=await fetch('/v1/models',{headers:auth()})
+    if(r.status===401){$('token').hidden=false;document.querySelector('aside').classList.add('open');note('Нужен токен прокси');return}
+    if(!r.ok)throw 0
+    $('token').hidden=!$('token').value
+    document.querySelector('aside').classList.remove('open')
+    const ids=(await r.json()).data.map(m=>m.id).filter(id=>/^(gemini|gemma)/.test(id)&&!/tts|image|embed|live|audio|robotics|computer-use/.test(id)).sort((a,b)=>b.startsWith('gemini')-a.startsWith('gemini')||b.localeCompare(a,undefined,{numeric:true}))
+    const fallback=(await (await fetch('/healthz')).json()).default_model
+    if(!ids.length)ids.push(fallback)
+    select.replaceChildren(...ids.map(id=>new Option(id)))
+    const saved=localStorage.getItem('model')
+    select.value=ids.includes(saved)?saved:ids.includes(fallback)?fallback:ids[0]
+  }catch{note('Модели не загрузились, нажмите ⟳')}
 }
 async function part(f){
   if(/^(image|audio|video)\/|pdf$/.test(f.type)){
@@ -130,7 +151,12 @@ async function reply(){
   try{
     const messages=[{role:'system',content:SYSTEM},...chat.messages.map(m=>({role:m.role,content:Array.isArray(m.content)?m.content.map(({label,...p})=>p):m.content}))]
     const r=await fetch('/v1/chat/completions',{method:'POST',signal:ctrl.signal,headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value,stream:true,messages})})
-    if(!r.ok)throw new Error((await r.text()).slice(0,300))
+    if(!r.ok){
+      const raw=await r.text()
+      let message=raw.slice(0,300)
+      try{message=JSON.parse(raw).error.message}catch{}
+      throw new Error(r.status+': '+message)
+    }
     const reader=r.body.getReader(),dec=new TextDecoder()
     for(;;){
       const{done,value}=await reader.read()
@@ -140,30 +166,39 @@ async function reply(){
       buf=lines.pop()
       for(const line of lines){
         if(!line.startsWith('data:'))continue
-        try{answer+=JSON.parse(line.slice(5)).choices[0].delta.content||''}catch{}
+        let data
+        try{data=JSON.parse(line.slice(5))}catch{continue}
+        if(data.error)error='Ошибка: '+data.error.message
+        answer+=data.choices?.[0]?.delta?.content||''
       }
       const stick=$('log').scrollHeight-$('log').scrollTop-$('log').clientHeight<80
       paint(box,'assistant',answer||'…')
       if(stick)$('log').scrollTop=$('log').scrollHeight
     }
+    if(!answer&&!error)error='Модель вернула пустой ответ'
   }catch(e){if(e.name!=='AbortError')error='Ошибка: '+e.message}
   if(answer)chat.messages.push({role:'assistant',content:answer})
   ctrl=null
   $('send').textContent='↑'
   save();render()
-  if(error)bubble('assistant','').textContent=error
+  if(error){const box=bubble('assistant','');box.className='m error';box.textContent=error;$('log').scrollTop=$('log').scrollHeight}
 }
 async function send(){
   if(ctrl){ctrl.abort();return}
   const text=$('text').value.trim(),files=[...$('files').files]
-  if(!text&&!files.length)return
-  const content=files.length?[...await Promise.all(files.map(part)),{type:'text',text}]:text
+  if(busy||(!text&&!files.length))return
+  busy=true
+  let content=text
+  try{if(files.length)content=[...await Promise.all(files.map(part)),{type:'text',text}]}
+  catch{$('chips').textContent='Не удалось прочитать файл';return}
+  finally{busy=false}
   if(!chat.messages.length)chat.title=(text||files[0].name).slice(0,40)
   chat.messages.push({role:'user',content})
   $('text').value=$('files').value=$('chips').textContent=''
   save();list();render();$('log').querySelector('.tools:last-child')?.remove();reply()
 }
 $('send').onclick=send
+$('reload').onclick=models
 $('new').onclick=()=>open()
 $('menu').onclick=()=>document.querySelector('aside').classList.toggle('open')
 $('log').onclick=()=>document.querySelector('aside').classList.remove('open')

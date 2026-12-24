@@ -53,16 +53,16 @@ def main() -> None:
     }
 
     service = api("POST", "/services", json=payload)
-    service_id = service["id"]
+    service_id = service["service"]["id"]
+    deploy_id = service["deployId"]
     print(f"service_id={service_id}")
 
     deadline = time.time() + 900
     while time.time() < deadline:
-        svc = api("GET", f"/services/{service_id}")
-        details = svc.get("serviceDetails", {})
-        status = details.get("deployStatus")
+        status = api("GET", f"/services/{service_id}/deploys/{deploy_id}").get("status")
         print(f"deploy={status}")
         if status == "live":
+            details = api("GET", f"/services/{service_id}").get("serviceDetails", {})
             print(f"url={details.get('url')}")
             return
         if status in {"build_failed", "update_failed", "canceled", "deactivated"}:

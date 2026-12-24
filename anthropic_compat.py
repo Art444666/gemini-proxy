@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
@@ -550,4 +551,5 @@ def register(app: Any, chat_handler: Any) -> None:
             return _error(400, "invalid_request_error", "request body must be a JSON object")
         messages = _convert_messages(payload)
         blob = json.dumps(messages, ensure_ascii=False) + " " + json.dumps(_convert_tools(payload.get("tools")), ensure_ascii=False)
-        return JSONResponse({"input_tokens": max(1, len(blob) // 4)})
+        blob, images = re.subn(r"data:[^;\"]+;base64,[A-Za-z0-9+/=]+", "", blob)
+        return JSONResponse({"input_tokens": max(1, len(blob) // 4 + images * 1100)})
