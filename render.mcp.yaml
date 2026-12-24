@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: git-proxy
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: gh-worker/mcp
+    healthCheckPath: /healthz
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn mcp_github:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: MCP_AUTH_TOKEN
+        generateValue: true
