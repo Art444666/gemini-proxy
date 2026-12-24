@@ -575,8 +575,12 @@ async def consume_native(stream_id: str, body: dict):
                                     last_usage = None
                                 emitted_any = True
                                 done_emitted = True
-                        append_sse(st, "data: [DONE]\n\n")
-                        return
+                    if last_usage:
+                        emit_usage(st, last_usage)
+                        last_usage = None
+                        emitted_any = True
+                    append_sse(st, "data: [DONE]\n\n")
+                    return
                 except NativeFallback:
                     raise
                 except httpx.HTTPError as exc:
