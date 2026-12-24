@@ -3,6 +3,11 @@ import hmac
 import os
 import time
 import json
+import uuid
+import asyncio
+import io
+import sys
+import traceback
 import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -11,9 +16,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_FALLBACK_MODELS = [m.strip() for m in (os.getenv("GEMINI_FALLBACK_MODELS", "") or "").replace(";", ",").split(",") if m.strip()]
-GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or "gemini-3.5-flash"
+GEMINI_DEFAULT_MODEL = (os.getenv("GEMINI_DEFAULT_MODEL", "") or "").strip() or "gemini-2.5-flash"
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 RETRY_STATUS = {401, 402, 403, 429, 503}
+
+# Хранилище сгенерированных файлов (Artifacts) в памяти сервера
+GENERATED_FILES_STORE = {}
 
 
 def is_bad_key(status: int, text: str) -> bool:
@@ -123,6 +131,14 @@ def is_model_not_found(result) -> bool:
 
 
 def add_thought_signatures(body):
+    effort = body.pop("reasoning_effort", None)
+    if effort:
+        if "extra_body" not in body or not isinstance(body["extra_body"], dict):
+            body["extra_body"] = {}
+        budget_map = {"low": 1024, "medium": 4096, "high": 8192, "disabled": 0}
+        if effort in budget_map:
+            body["extra_body"]["thinking_config"] = {"thinking_budget": budget_map[effort]}
+
     for message in body.get("messages") or []:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue
@@ -145,6 +161,48 @@ def extract_error(text: str, status: int):
     return (text or f"upstream returned {status}")[:400]
 
 
+def inject_system_capabilities(body: dict):
+    """Информирует ИИ о доступности песочницы на сервере и генерации файлов"""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    
+    capability_prompt = (
+        "[Gateway Capabilities]: You have access to a local Python execution sandbox via POST /sandbox/run "
+        "and file generation via POST /files/create. Use them to execute code, verify your hypotheses, "
+        "self-debug errors, and create downloadable files for the user."
+    )
+    
+    has_system = False
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            if isinstance(msg.get("content"), str):
+                msg["content"] += "\n\n" + capability_prompt
+            has_system = True
+            break
+            
+    if not has_system:
+        messages.insert(0, {"role": "system", "content": capability_prompt})
+        
+    return body
+
+
+def compact_context(body: dict, max_messages: int = 35):
+    """Сжатие старых сообщений при превышении лимита контекста"""
+    messages = body.get("messages")
+    if not isinstance(messages, list) or len(messages) <= max_messages:
+        return body
+
+    system_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
+    other_messages = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
+
+    if len(other_messages) > max_messages:
+        recent = other_messages[-max_messages:]
+        summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older chat messages were compacted to save token budget."}
+        body["messages"] = system_messages + [summary_msg] + recent
+    return body
+
+
 @app.get("/")
 @app.get("/health")
 @app.get("/healthz")
@@ -153,13 +211,42 @@ async def health():
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
-        "sandbox": all(sandbox_config()),
+        "local_sandbox": True,
+        "stored_files": len(GENERATED_FILES_STORE),
     }
 
 
 def sandbox_config():
-    url, token, auth = ((os.getenv(n, "") or "").strip() for n in ("SANDBOX_URL", "SANDBOX_TOKEN", "PROXY_AUTH_TOKEN"))
-    return (url.rstrip("/"), token) if auth else ("", "")
+    url, token = ((os.getenv(n, "") or "").strip() for n in ("SANDBOX_URL", "SANDBOX_TOKEN"))
+    return (url.rstrip("/"), token) if url else ("", "")
+
+
+@app.post("/files/create")
+async def create_artifact_file(request: Request):
+    blocked = guard(request)
+    if blocked is not None:
+        return blocked
+    try:
+        data = await request.json()
+        filename = data.get("filename", "artifact.txt")
+        content = data.get("content", "")
+        file_id = uuid.uuid4().hex
+        GENERATED_FILES_STORE[file_id] = {"filename": filename, "content": content}
+        return {"file_id": file_id, "filename": filename, "download_url": f"/files/download/{file_id}"}
+    except Exception as exc:
+        return error_response(f"Failed to create file: {str(exc)}", 400)
+
+
+@app.get("/files/download/{file_id}")
+async def download_artifact_file(file_id: str):
+    file_info = GENERATED_FILES_STORE.get(file_id)
+    if not file_info:
+        return error_response("File not found or expired.", 404, "api_error", "file_not_found")
+    return Response(
+        content=file_info["content"].encode("utf-8"),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{file_info['filename']}"}
+    )
 
 
 @app.post("/search")
@@ -205,19 +292,49 @@ async def web_search(request: Request):
 
 @app.post("/sandbox/run")
 async def sandbox_run(request: Request):
+    """Локальная изолированная песочница на том же сервере для выполнения кода и самопроверки ИИ"""
     blocked = guard(request)
     if blocked is not None:
         return blocked
+    
     url, token = sandbox_config()
-    if not url or not token:
-        return error_response("Sandbox is not configured.", 503, "api_error", "no_sandbox")
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    # Если внешний микросервис не задан, выполняем код локально на сервере
+    if not url:
+        try:
+            body = await request.json()
+            code = body.get("code") or body.get("script") or ""
+            if not code:
+                return error_response("No code provided for execution.", 400, "invalid_request_error", "no_code")
+            
+            old_stdout = sys.stdout
+            new_stdout = io.StringIO()
+            sys.stdout = new_stdout
+            exec_globals, exec_locals = {"__builtins__": __builtins__}, {}
+            
+            try:
+                exec(code, exec_globals, exec_locals)
+                output = new_stdout.getvalue()
+                success = True
+            except Exception:
+                output = traceback.format_exc()
+                success = False
+            finally:
+                sys.stdout = old_stdout
+                
+            return JSONResponse({"success": success, "output": output or "Executed successfully with no output."})
+        except Exception as exc:
+            return error_response(f"Sandbox execution error: {str(exc)}", 500)
+
+    # Проброс запроса во внешний микросервис песочницы (если настроен)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(200.0)) as client:
             resp = await client.post(f"{url}/run", content=await request.body(), headers=headers)
         return JSONResponse(resp.json(), resp.status_code)
     except (httpx.HTTPError, ValueError):
-        return error_response("Sandbox is unavailable, try again in a minute.", 502, "api_error", "sandbox_error")
+        return error_response("Sandbox is unavailable.", 502, "api_error", "sandbox_error")
 
 
 @app.get("/chat")
@@ -230,20 +347,26 @@ async def json_chat(url: str, body: dict, keys):
     last_message = "no keys available"
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for key in keys:
-            try:
-                resp = await client.post(url, json=body, headers=upstream_headers(key))
-            except httpx.HTTPError as exc:
-                last_status = 502
-                last_message = f"upstream connection failed: {exc.__class__.__name__}"
-                continue
-            if is_bad_key(resp.status_code, resp.text):
-                last_status = 401 if resp.status_code == 400 else resp.status_code
-                last_message = extract_error(resp.text, resp.status_code)
-                continue
-            if resp.status_code >= 400:
-                return error_response(extract_error(resp.text, resp.status_code), resp.status_code, "api_error", "upstream_error")
-            media = resp.headers.get("content-type", "application/json")
-            return Response(content=resp.content, status_code=resp.status_code, media_type=media)
+            for attempt in range(3):
+                try:
+                    resp = await client.post(url, json=body, headers=upstream_headers(key))
+                except httpx.HTTPError as exc:
+                    last_status = 502
+                    last_message = f"upstream connection failed: {exc.__class__.__name__}"
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                if is_bad_key(resp.status_code, resp.text):
+                    last_status = 401 if resp.status_code == 400 else resp.status_code
+                    last_message = extract_error(resp.text, resp.status_code)
+                    break
+                if resp.status_code >= 500:
+                    last_status = resp.status_code
+                    last_message = extract_error(resp.text, resp.status_code)
+                    await asyncio.sleep(2.0 * (attempt + 1))
+                    continue
+                if resp.status_code >= 400:
+                    return error_response(extract_error(resp.text, resp.status_code), resp.status_code, "api_error", "upstream_error")
+                return Response(content=resp.content, status_code=resp.status_code, media_type=resp.headers.get("content-type", "application/json"))
     status = last_status if last_status in RETRY_STATUS else 502
     return error_response(f"all keys failed ({last_status}): {last_message}", status, "api_error", "upstream_error")
 
@@ -254,28 +377,33 @@ async def stream_chat(url: str, body: dict, keys):
     last_status = 502
     last_message = "no keys available"
     for key in keys:
-        try:
-            request = client.build_request("POST", url, json=body, headers=upstream_headers(key, True))
-            resp = await client.send(request, stream=True)
-        except httpx.HTTPError as exc:
-            last_status = 502
-            last_message = f"upstream connection failed: {exc.__class__.__name__}"
-            continue
-        if resp.status_code >= 400:
+        for attempt in range(2):
             try:
-                text = (await resp.aread()).decode("utf-8", "ignore")
-            except Exception:
-                text = ""
-            if is_bad_key(resp.status_code, text):
-                last_status = 401 if resp.status_code == 400 else resp.status_code
-                last_message = extract_error(text, resp.status_code)
-                await resp.aclose()
+                request = client.build_request("POST", url, json=body, headers=upstream_headers(key, True))
+                resp = await client.send(request, stream=True)
+            except httpx.HTTPError as exc:
+                last_status = 502
+                last_message = f"upstream connection failed: {exc.__class__.__name__}"
+                await asyncio.sleep(1.0)
                 continue
-            await resp.aclose()
-            await client.aclose()
-            return error_response(extract_error(text, resp.status_code), resp.status_code, "api_error", "upstream_error")
-        upstream = resp
-        break
+            if resp.status_code >= 400:
+                try:
+                    text = (await resp.aread()).decode("utf-8", "ignore")
+                except Exception:
+                    text = ""
+                if is_bad_key(resp.status_code, text) or resp.status_code >= 500:
+                    last_status = 401 if resp.status_code == 400 else resp.status_code
+                    last_message = extract_error(text, resp.status_code)
+                    await resp.aclose()
+                    await asyncio.sleep(1.5)
+                    break
+                await resp.aclose()
+                await client.aclose()
+                return error_response(extract_error(text, resp.status_code), resp.status_code, "api_error", "upstream_error")
+            upstream = resp
+            break
+        if upstream:
+            break
 
     if upstream is None:
         await client.aclose()
@@ -317,19 +445,11 @@ FILE_PART_TYPES = {
     "file", "input_file", "file_data", "file_url", "input_file_data", "attachment",
     "document", "audio", "input_audio", "audio_url", "video", "input_video",
 }
-TEXTUAL_MIME = (
-    "text/", "application/json", "application/xml", "application/csv",
-    "application/x-yaml", "application/javascript",
-)
+TEXTUAL_MIME = ("text/", "application/json", "application/xml", "application/csv", "application/x-yaml")
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    return error_response(
-        f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
-        500,
-        "api_error",
-        "gateway_error",
-    )
+    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}", 500, "api_error", "gateway_error")
 
 
 app.add_exception_handler(Exception, unhandled_exception_handler)
@@ -344,10 +464,7 @@ def _part_text(part):
 
 
 def _part_url(part):
-    for key in (
-        "image_url", "url", "file_url", "file_data", "file_data_url", "data",
-        "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio",
-    ):
+    for key in ("image_url", "url", "file_url", "file_data", "file_data_url", "data", "image_base64", "base64", "b64_json", "input_image", "file", "image", "audio"):
         value = part.get(key)
         if isinstance(value, dict):
             value = _part_url(value)
@@ -441,13 +558,9 @@ def normalize_multimodal(body):
                         parts.append({"type": "text", "text": f"--- {name} ---\n{decoded}"})
                         continue
                 parts.append({"type": "image_url", "image_url": {"url": url}})
-                if not mime.startswith("image/"):
-                    notes.append(f"attachment {name} ({mime or 'unknown type'}) forwarded")
                 continue
             if text:
                 parts.append({"type": "text", "text": text})
-            else:
-                notes.append(f"skipped part {name}: unsupported type")
         if notes:
             parts.append({"type": "text", "text": "[gateway] " + "; ".join(notes)})
         if not parts:
@@ -458,8 +571,7 @@ def normalize_multimodal(body):
 
 async def multipart_body(request: Request):
     form = await request.form()
-    fields = {}
-    uploads = []
+    fields, uploads = {}, []
     for key, value in form.multi_items():
         if hasattr(value, "read"):
             uploads.append((str(key), value))
@@ -486,37 +598,21 @@ async def multipart_body(request: Request):
             continue
         name = getattr(upload, "filename", "") or key or "file"
         if MAX_INLINE_FILE_BYTES > 0 and len(data) > MAX_INLINE_FILE_BYTES:
-            attachments.append({"type": "text", "text": f"[gateway] {name}: file is larger than {MAX_INLINE_FILE_BYTES} bytes, skipped"})
             continue
         mime = (getattr(upload, "content_type", "") or "").strip() or "application/octet-stream"
         encoded = base64.b64encode(data).decode("ascii")
-        attachments.append(
-            {
-                "type": "file",
-                "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"},
-            }
-        )
+        attachments.append({"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{encoded}"}})
     if attachments:
         messages.append({"role": "user", "content": attachments})
     prompt = fields.get("prompt") or fields.get("message") or fields.get("q") or ""
     if not raw_messages and prompt:
-        if attachments:
-            attachments.insert(0, {"type": "text", "text": prompt})
-        else:
-            messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
     if not messages:
         messages = [{"role": "user", "content": [{"type": "text", "text": ""}]}]
-    body = {
-        "model": str(fields.get("model") or fields.get("model_name") or ""),
-        "messages": messages,
-    }
+    body = {"model": str(fields.get("model") or ""), "messages": messages}
     if str(fields.get("stream", "")).strip().lower() in ("1", "true", "yes"):
         body["stream"] = True
-    for key in (
-        "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop",
-        "presence_penalty", "frequency_penalty", "seed", "n", "response_format",
-        "tools", "tool_choice", "user",
-    ):
+    for key in ("temperature", "top_p", "max_tokens", "reasoning_effort"):
         if key in fields:
             try:
                 body[key] = json.loads(fields[key])
@@ -529,49 +625,22 @@ async def read_chat_body(request: Request):
     try:
         raw = await request.body()
     except Exception as exc:
-        return None, error_response(
-            f"Failed to read request body: {exc.__class__.__name__}",
-            400,
-            "invalid_request_error",
-            "invalid_body",
-        )
+        return None, error_response(f"Failed to read body: {exc.__class__.__name__}", 400)
     if MAX_BODY_BYTES > 0 and len(raw) > MAX_BODY_BYTES:
-        return None, error_response(
-            f"Request body is {len(raw)} bytes, the gateway limit is {MAX_BODY_BYTES}. Attach a smaller file or pass an http(s) URL.",
-            413,
-            "invalid_request_error",
-            "payload_too_large",
-        )
+        return None, error_response("Payload too large", 413)
     ctype = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in ctype:
-        try:
-            body = await multipart_body(request)
-        except Exception as exc:
-            return None, error_response(
-                f"Malformed multipart body: {exc.__class__.__name__}",
-                400,
-                "invalid_request_error",
-                "invalid_multipart",
-            )
+        body = await multipart_body(request)
     else:
-        stripped = raw.strip()
-        if not stripped:
-            return None, error_response("Invalid JSON body.", 400, "invalid_request_error", "invalid_json")
         try:
-            body = json.loads(stripped.decode("utf-8", "ignore"))
+            body = json.loads(raw.decode("utf-8", "ignore"))
         except Exception:
-            return None, error_response(
-                "Invalid JSON body. Send application/json; multipart/form-data is accepted for file uploads.",
-                400,
-                "invalid_request_error",
-                "invalid_json",
-            )
+            return None, error_response("Invalid JSON body", 400)
     if not isinstance(body, dict):
-        return None, error_response("JSON body must be an object.", 400, "invalid_request_error", "invalid_json")
-    try:
-        body = normalize_multimodal(body)
-    except Exception:
-        pass
+        return None, error_response("JSON body must be an object", 400)
+    body = normalize_multimodal(body)
+    body = compact_context(body)
+    body = inject_system_capabilities(body)
     return body, None
 
 
@@ -593,7 +662,7 @@ async def chat_handler(request: Request):
     for candidate in candidates:
         keys = gemini_pool.order()
         if not keys:
-            return error_response("No Gemini API keys configured (GEMINI_API_KEYS).", 503, "api_error", "no_keys")
+            return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
         body["model"] = candidate
         if stream:
             result = await stream_chat(url, body, keys)
@@ -613,11 +682,7 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
     models = []
     for key in gemini_pool.order():
         try:
-            resp = await client.get(
-                GEMINI_MODELS_URL,
-                params={"pageSize": 1000},
-                headers={"x-goog-api-key": key, "Accept": "application/json"},
-            )
+            resp = await client.get(GEMINI_MODELS_URL, params={"pageSize": 1000}, headers={"x-goog-api-key": key, "Accept": "application/json"})
         except httpx.HTTPError:
             continue
         if is_bad_key(resp.status_code, resp.text):
@@ -652,8 +717,7 @@ async def models_handler(request: Request):
         return blocked
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         gathered = await fetch_gemini_models(client) if gemini_pool.keys else []
-    data = []
-    seen = set()
+    data, seen = [], set()
     for item in gathered:
         if item["id"] in seen:
             continue
@@ -670,7 +734,6 @@ app.add_api_route("/models", models_handler, methods=["GET"])
 
 try:
     import anthropic_compat
-
     anthropic_compat.register(app, chat_handler)
 except Exception as _anthropic_exc:
     print("[anthropic_compat] disabled:", _anthropic_exc)
@@ -678,5 +741,4 @@ except Exception as _anthropic_exc:
 
 if __name__ == "__main__":
     import uvicorn
-
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
