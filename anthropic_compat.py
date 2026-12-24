@@ -366,7 +366,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
 
     try:
         async for chunk in openai_response.body_iterator:
-            buffer += chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
+            buffer += decoder.decode(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk)
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
                 line = line.strip()
