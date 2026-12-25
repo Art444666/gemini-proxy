@@ -13,6 +13,7 @@ import tempfile
 import pathlib
 import httpx
 from auth import AuthGate
+from sync_store import sync_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1364,6 +1365,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
+app.add_api_route("/sync", sync_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])

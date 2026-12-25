@@ -405,6 +405,7 @@ body.zen aside,body.zen header.topbar{display:none}
   <div class="menu-section">Поведение</div>
   <div class="setting-row"><label for="u-style">Стиль ответа</label><select id="u-style"><option value="">Обычный</option><option value="short">Кратко</option><option value="teacher">Учитель</option><option value="coder">Программист</option><option value="unity">Unity-разработчик</option></select></div>
   <div class="setting-row"><button class="ui-btn" id="u-backup">Сохранить все чаты в файл</button><button class="ui-btn" id="u-restore">Загрузить чаты из файла</button><input type="file" id="u-file" accept=".json" hidden></div>
+  <div class="setting-help" id="sync-state">Синхронизация: ожидание</div>
   <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
   <div class="menu-section">Параметры генерации</div>
   <div class="setting-row">
@@ -501,16 +502,18 @@ function serializeMessage(m) {
 
 function save() {
   const kept = chats.filter(c => c.messages.length).map(c => ({
-    id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, messages: c.messages.map(serializeMessage),
+    id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage),
   }))
+  trackChanges(kept)
   store.set('chats', JSON.stringify(kept))
+  scheduleSync()
 }
 
 function loadChats() {
   try {
     const parsed = JSON.parse(store.get('chats') || '[]') || []
     return parsed.map(c => ({
-      id: c.id || uid(), title: c.title || 'Чат', pinned: !!c.pinned, folder: c.folder || '',
+      id: c.id || uid(), title: c.title || 'Чат', pinned: !!c.pinned, folder: c.folder || '', updated: c.updated || 1,
       messages: Array.isArray(c.messages) ? c.messages : [],
       running: false, ctrl: null, live: null, unread: false,
     }))
@@ -2003,8 +2006,81 @@ function drawBg(t = 0) {
 $('u-bg').addEventListener('input', () => drawBg())
 window.addEventListener('resize', () => drawBg())
 
+const readJSON = (key, fallback) => { try { return JSON.parse(store.get(key)) || fallback } catch { return fallback } }
+const signature = c => JSON.stringify([c.title, !!c.pinned, c.folder || '', (c.messages || []).map(serializeMessage)])
+const seen = new Map(readJSON('chats', []).map(c => [c.id, signature(c)]))
+const deleted = readJSON('deleted', {})
+let syncTimer, syncing = false
+
+function trackChanges(kept) {
+  const now = Date.now(), ids = new Set(kept.map(c => c.id))
+  for (const item of kept) {
+    const sign = signature(item)
+    if (seen.get(item.id) === sign) continue
+    seen.set(item.id, sign)
+    item.updated = now
+    const chat = chats.find(c => c.id === item.id)
+    if (chat) chat.updated = now
+  }
+  for (const id of [...seen.keys()]) if (!ids.has(id)) { seen.delete(id); deleted[id] = now }
+  store.set('deleted', JSON.stringify(deleted))
+}
+
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 2000) }
+
+async function syncNow() {
+  if (syncing) return scheduleSync()
+  syncing = true
+  try {
+    const meta = readJSON('sync_meta', {})
+    for (const key of ['memory', 'prompts']) {
+      const value = store.get(key) || ''
+      meta[key] ||= { v: '', t: 0 }
+      if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
+    }
+    const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
+    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chats: local, deleted, ...meta }) })
+    if (!response.ok) throw new Error(response.status)
+    applyRemote(await response.json(), meta)
+  } catch (error) {
+    $('sync-state').textContent = 'Синхронизация: ошибка ' + error.message
+  } finally { syncing = false }
+}
+
+function applyRemote(data, meta) {
+  let changed = false
+  Object.assign(deleted, data.deleted)
+  chats = chats.filter(c => {
+    const gone = !c.running && deleted[c.id] >= (c.updated || 0)
+    if (gone) { seen.delete(c.id); changed = true }
+    return !gone
+  })
+  for (const remote of Object.values(data.chats)) {
+    let chat = chats.find(c => c.id === remote.id)
+    if (chat && (chat.running || (chat.updated || 0) >= remote.updated)) continue
+    if (!chat && deleted[remote.id] >= remote.updated) continue
+    if (!chat) chats.push(chat = { id: remote.id, running: false, ctrl: null, live: null, unread: false })
+    Object.assign(chat, { title: remote.title, pinned: !!remote.pinned, folder: remote.folder || '', updated: remote.updated, messages: remote.messages || [] })
+    seen.set(chat.id, signature(chat))
+    changed = true
+  }
+  for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  store.set('sync_meta', JSON.stringify(meta))
+  $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
+  if (!changed) return
+  store.set('deleted', JSON.stringify(deleted))
+  store.set('chats', JSON.stringify(chats.filter(c => c.messages.length).map(c => ({ id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage) }))))
+  const current = chats.find(c => c === currentChat)
+  if (!current || (!current.messages.length && !$('text').value)) open(chats.find(c => c.messages.length))
+  else { if (!document.activeElement?.classList.contains('chat-rename')) renderList(); if (!current.running) render() }
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow() })
+setInterval(() => { if (!document.hidden) syncNow() }, 30000)
+
 try {
   applyUI()
+  syncNow()
   drawBg()
   $('token').value = store.get('token') || ''
   loadSettings()
