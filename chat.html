@@ -299,6 +299,27 @@ input[type=range]{accent-color:var(--accent)}
 .setting-row select,.ui-btn{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px}
 .setting-row .check{display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px}
 .setting-row .check input{accent-color:var(--accent)}
+.code-tools{display:flex;gap:6px}
+.preview{display:block;width:100%;height:420px;border:0;border-top:1px solid var(--border);background:#fff}
+.follow{max-width:var(--w);margin:-8px auto 20px;display:flex;flex-wrap:wrap;gap:6px}
+.follow button{font-size:12px;padding:5px 12px;border:1px solid var(--border);border-radius:99px;color:var(--text-mute)}
+.follow button:hover{border-color:var(--accent);color:var(--text)}
+.cards-more{align-self:center;font-size:13px;color:var(--text-mute)}
+body.zen aside,body.zen header.topbar{display:none}
+.app{isolation:isolate}
+#bg{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+.folder{width:100%;text-align:left;font-size:12px;color:var(--text-mute);padding:8px 10px 4px}
+.hub{padding:14px;display:flex;flex-direction:column;gap:10px;max-height:70vh;overflow:auto}
+.hub nav,.line{display:flex;gap:8px;align-items:center}
+.hub nav button.on{background:var(--accent-soft);color:var(--accent)}
+.hub textarea,.hub input{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px}
+.hub textarea{min-height:200px;resize:vertical}
+.line .grow{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.meter{height:8px;border-radius:4px;background:var(--accent)}
+#editor{position:fixed;inset:0 0 0 auto;width:min(720px,100%);z-index:150;display:grid;grid-template-rows:auto 1fr 1fr;background:var(--bg-side);border-left:1px solid var(--border)}
+#editor textarea{resize:none;padding:12px;background:var(--code-bg);font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre}
+#editor iframe{width:100%;height:100%;border:0;background:#fff}
+#editor .line{padding:8px 12px;justify-content:flex-end}
 </style>
 </head>
 <body>
@@ -320,10 +341,12 @@ input[type=range]{accent-color:var(--accent)}
       <span class="reasoning-badge" hidden></span>
       <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
+    <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика">✦</button>
     <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)">⬇</button>
     <button class="icon-btn" id="settings-btn" title="Настройки">⚙</button>
     <button class="icon-btn" id="reload" title="Обновить модели">⟳</button>
   </header>
+  <canvas id="bg"></canvas>
   <main id="log"></main>
   <footer class="composer">
     <div class="composer-box" id="composer-box">
@@ -378,9 +401,11 @@ input[type=range]{accent-color:var(--accent)}
     <label class="check"><input type="checkbox" id="u-sound"> Звук при готовом ответе</label>
     <label class="check"><input type="checkbox" id="u-enter"> Enter отправляет (иначе Ctrl+Enter)</label>
   </div>
+  <div class="setting-row"><label for="u-bg">Живой фон</label><select id="u-bg"><option value="">Нет</option><option value="stars">Звёзды</option><option value="rain">Дождь</option><option value="aurora">Аврора</option></select></div>
   <div class="menu-section">Поведение</div>
   <div class="setting-row"><label for="u-style">Стиль ответа</label><select id="u-style"><option value="">Обычный</option><option value="short">Кратко</option><option value="teacher">Учитель</option><option value="coder">Программист</option><option value="unity">Unity-разработчик</option></select></div>
   <div class="setting-row"><button class="ui-btn" id="u-backup">Сохранить все чаты в файл</button><button class="ui-btn" id="u-restore">Загрузить чаты из файла</button><input type="file" id="u-file" accept=".json" hidden></div>
+  <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
   <div class="menu-section">Параметры генерации</div>
   <div class="setting-row">
     <label for="s-system">Системный промпт</label>
@@ -400,6 +425,9 @@ input[type=range]{accent-color:var(--accent)}
     <input type="number" id="s-maxtok" placeholder="Без ограничения" min="1">
   </div>
 </div>
+
+<div id="hub" class="overlay" hidden><div class="palette hub"><nav><button data-tab="memory">Память</button><button data-tab="prompts">Промпты</button><button data-tab="stats">Статистика</button></nav><div id="hub-body" style="display:contents"></div></div></div>
+<div id="editor" hidden><div class="line"><button id="ed-save">Скачать</button><button id="ed-close">Закрыть</button></div><textarea id="ed-code" spellcheck="false"></textarea><iframe id="ed-view" sandbox="allow-scripts"></iframe></div>
 
 <div id="palette-overlay" class="overlay" hidden>
   <div class="palette">
@@ -473,7 +501,7 @@ function serializeMessage(m) {
 
 function save() {
   const kept = chats.filter(c => c.messages.length).map(c => ({
-    id: c.id, title: c.title, pinned: c.pinned, messages: c.messages.map(serializeMessage),
+    id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, messages: c.messages.map(serializeMessage),
   }))
   store.set('chats', JSON.stringify(kept))
 }
@@ -482,7 +510,7 @@ function loadChats() {
   try {
     const parsed = JSON.parse(store.get('chats') || '[]') || []
     return parsed.map(c => ({
-      id: c.id || uid(), title: c.title || 'Чат', pinned: !!c.pinned,
+      id: c.id || uid(), title: c.title || 'Чат', pinned: !!c.pinned, folder: c.folder || '',
       messages: Array.isArray(c.messages) ? c.messages : [],
       running: false, ctrl: null, live: null, unread: false,
     }))
@@ -541,6 +569,19 @@ function enhanceCodeBlocks(root) {
           setTimeout(() => e.target.textContent = 'Копировать', 1500)
         }})
       )
+      const tools = el('span', { className: 'code-tools' })
+      const copy = header.lastChild
+      if (lang === 'html' || lang === 'svg') tools.append(el('button', { className: 'code-copy', textContent: '▶ Запустить', onclick: e => {
+        const open = wrapper.querySelector('.preview')
+        if (open) { open.remove(); e.target.textContent = '▶ Запустить'; return }
+        const frame = el('iframe', { className: 'preview', srcdoc: codeText })
+        frame.setAttribute('sandbox', 'allow-scripts')
+        wrapper.append(frame)
+        e.target.textContent = '■ Закрыть'
+      }}))
+      if (lang === 'html' || lang === 'svg') tools.append(el('button', { className: 'code-copy', textContent: 'Редактор', onclick: () => openEditor(codeText, lang) }))
+      tools.append(el('button', { className: 'code-copy', textContent: 'Скачать', onclick: () => downloadText('code.' + (EXT[lang] || lang || 'txt'), codeText) }), copy)
+      header.append(tools)
       parent.replaceChild(wrapper, pre)
       wrapper.append(header, pre)
       if (window.hljs && lang && lang !== 'text') {
@@ -639,9 +680,35 @@ function renderList() {
       item.replaceWith(input)
       input.select()
     }})
-    row.append(item, pin, ren, del)
+    const dir = el('button', { className: 'chat-act', textContent: '📁', title: 'В папку', onclick: () => {
+      const input = el('input', { className: 'chat-rename', value: c.folder || '', placeholder: 'Папка (пусто — убрать)' })
+      input.onkeydown = e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = c.folder || ''; input.blur() } }
+      input.onblur = () => { c.folder = input.value.trim(); save(); renderList() }
+      item.replaceWith(input)
+      input.focus()
+    }})
+    row.dataset.folder = c.folder || ''
+    row.append(item, pin, dir, ren, del)
     return row
   }))
+  arrangeFolders()
+}
+
+const closedFolders = new Set()
+function arrangeFolders() {
+  const rows = [...$('list').children]
+  const names = [...new Set(rows.map(r => r.dataset.folder).filter(Boolean))].sort()
+  if (!names.length) return
+  const out = []
+  for (const name of [...names, '']) {
+    const group = rows.filter(r => r.dataset.folder === name)
+    const closed = closedFolders.has(name) && !$('chat-search').value
+    if (!group.length) continue
+    out.push(el('button', { className: 'folder', textContent: name ? (closed ? '▸ ' : '▾ ') + name + ' · ' + group.length : 'Без папки', onclick: () => { if (!name) return; closedFolders.has(name) ? closedFolders.delete(name) : closedFolders.add(name); renderList() } }))
+    group.forEach(r => r.hidden = closed)
+    out.push(...group)
+  }
+  $('list').replaceChildren(...out)
 }
 
 function open(c) {
@@ -665,14 +732,18 @@ function updateSendButton(chat) {
 
 function showEmptyTitle(log) {
   const h = new Date().getHours()
+  const part = h < 5 ? 0 : h < 12 ? 1 : h < 18 ? 2 : 3
   const hero = el('div', { className: 'hero' })
   const cards = el('div', { className: 'cards' })
-  for (const [name, hint, prompt] of IDEAS) {
+  const fill = () => cards.replaceChildren(...[...IDEAS].sort(() => Math.random() - .5).slice(0, 4).map(([name, hint, prompt]) => {
     const card = el('button', { textContent: name, onclick: () => { $('text').value = prompt; $('text').focus() } })
     card.append(el('small', { textContent: hint }))
-    cards.append(card)
-  }
-  hero.append(el('div', { className: 'empty-title', textContent: (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + '. Чем помочь?' }), cards)
+    return card
+  }))
+  fill()
+  const pool = GREETINGS[part].concat(GREETINGS[4])
+  const title = el('div', { className: 'empty-title', textContent: pool[Math.floor(Math.random() * pool.length)] })
+  hero.append(title, cards, el('button', { className: 'cards-more', textContent: '🎲 Другие идеи', onclick: fill }))
   log.append(hero)
 }
 
@@ -718,6 +789,8 @@ function render() {
     }
   }
   if (currentChat.live) paintLive(currentChat)
+  const tail = currentChat.messages[currentChat.messages.length - 1]
+  if (!currentChat.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
   if (!log.children.length) showEmptyTitle(log)
   scrollBottom(true)
 }
@@ -1076,11 +1149,7 @@ async function models() {
   $('reload').classList.add('spin')
   try {
     const r = await fetch('/v1/models', { headers: auth() })
-    if (r.status === 401) {
-      $('token').hidden = false
-      document.querySelector('aside').classList.add('open')
-      return
-    }
+    if (r.status === 401) { location.reload(); return }
     if (!r.ok) throw 0
     $('token').hidden = !$('token').value
     const ids = (await r.json()).data.map(m => m.id)
@@ -1185,7 +1254,7 @@ async function ask(chat, sandbox, ctrl, streamId, from_) {
   const web = $('web').checked
   const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : [])]
 
-  const systemBase = (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '')
+  const systemBase = (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '') + (store.get('memory') ? '\nЧто ты знаешь о пользователе:\n' + store.get('memory') : '')
   let system = systemBase + ' Сегодня ' + new Date().toISOString().slice(0, 10) + '.'
   if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
@@ -1766,8 +1835,47 @@ const IDEAS = [
   ['Придумать идею', 'игра, проект, сюжет', 'Придумай 5 идей для '],
   ['Объяснить тему', 'просто и с примерами', 'Объясни простыми словами: '],
   ['Практика английского', 'диалог с исправлениями', 'Давай поговорим по-английски. Исправляй мои ошибки. Начни диалог.'],
+  ['Мини-игра', 'запустится прямо в чате', 'Сделай играбельную мини-игру одним HTML-файлом: '],
+  ['Скрипт для Unity', 'C# под задачу', 'Напиши C# скрипт для Unity 6, который '],
+  ['Поставить свет', 'кинематографичная сцена', 'Как выставить свет и камеру в Unity, чтобы получить сцену: '],
+  ['Сюжет хоррора', 'атмосфера и твисты', 'Придумай сюжет короткой хоррор-игры про '],
+  ['Ревью кода', 'что улучшить', 'Сделай ревью этого кода и предложи улучшения:\n'],
+  ['Перевести', 'естественно, не дословно', 'Переведи естественно на английский: '],
+  ['План на неделю', 'по шагам', 'Составь план на неделю, чтобы '],
+  ['Собеседование', 'тренировка вопросов', 'Проведи со мной тренировочное собеседование на Junior Unity-разработчика. Задавай по одному вопросу.'],
+  ['Квиз', 'проверь себя', 'Задай мне 5 вопросов по теме, по одному: '],
+  ['Шейдер', 'эффект для игры', 'Напиши шейдер для Unity URP с эффектом '],
+  ['Оживить сайт', 'анимация на HTML', 'Сделай красивую анимацию одним HTML-файлом: '],
+  ['Название', 'для игры или проекта', 'Придумай 10 названий для '],
 ]
-let UI = { theme: 'night', accent: '#8fa6ff', fs: '15', w: '780', glow: true, sound: false, enter: true, style: '' }
+const GREETINGS = [
+  ['Не спится?', 'Ночная смена началась', 'Тишина. Самое время для идей', 'Кто тут кодит ночью?', 'Доброй ночи. Что горит?'],
+  ['Доброе утро. С чего начнём?', 'Кофе готов? Я готов', 'Новый день, новый билд', 'Утро без багов. Пока что', 'Какие планы на сегодня?'],
+  ['Добрый день. Чем помочь?', 'Что сегодня строим?', 'Выкладывай задачу', 'Самое время что-то доделать', 'Как продвигается проект?'],
+  ['Добрый вечер. Что обсудим?', 'Вечерний режим творчества', 'Ещё одна фича перед сном?', 'Чем закончим день?', 'Расскажи, что получилось сегодня'],
+  ['Чем помочь?', 'С возвращением', 'Что придумаем?', 'Есть идея? Давай проверим', 'Я весь внимание', 'Какой баг ловим?', 'Начнём с чего-нибудь крутого', 'Спрашивай что угодно', 'Поехали?', 'Что на уме?'],
+]
+const EXT = { javascript: 'js', python: 'py', csharp: 'cs', typescript: 'ts', markdown: 'md', bash: 'sh', hlsl: 'hlsl' }
+const FOLLOW = [['Продолжить', 'Продолжи.'], ['Короче', 'Сократи прошлый ответ до главного.'], ['Проще', 'Объясни прошлый ответ проще.'], ['Пример', 'Покажи на конкретном примере.'], ['Что дальше?', 'Предложи следующие шаги.']]
+
+function followUps() {
+  const row = el('div', { className: 'follow' })
+  row.append(...FOLLOW.map(([name, prompt]) => el('button', { textContent: name, onclick: () => {
+    const draft = $('text').value, files = currentAttachments
+    currentAttachments = []
+    $('text').value = prompt
+    send()
+    $('text').value = draft
+    currentAttachments = files
+    renderChips()
+  }})))
+  return row
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); document.body.classList.toggle('zen') }
+})
+let UI = { theme: 'night', accent: '#8fa6ff', fs: '15', w: '780', glow: true, sound: false, enter: true, style: '', bg: '' }
 try { Object.assign(UI, JSON.parse(store.get('ui_prefs') || '{}')) } catch {}
 
 function applyUI() {
@@ -1781,7 +1889,7 @@ function applyUI() {
   root.setProperty('--w', UI.w + 'px')
   document.body.classList.toggle('glow', UI.glow)
   document.querySelector('meta[name=theme-color]').content = colors[0]
-  for (const k of ['theme','accent','fs','w','style']) $('u-' + k).value = UI[k]
+  for (const k of ['theme','accent','fs','w','style','bg']) $('u-' + k).value = UI[k]
   for (const k of ['glow','sound','enter']) $('u-' + k).checked = UI[k]
   document.querySelectorAll('#u-swatches button').forEach(b => b.classList.toggle('on', b.dataset.c === UI.accent))
 }
@@ -1789,7 +1897,7 @@ function setUI(k, v) { UI[k] = v; store.set('ui_prefs', JSON.stringify(UI)); app
 
 for (const c of ACCENTS) $('u-accent').before(el('button', { style: 'background:' + c, title: c, onclick: e => { e.stopPropagation(); setUI('accent', c) } }))
 document.querySelectorAll('#u-swatches button').forEach(b => b.dataset.c = b.title)
-for (const k of ['theme','accent','fs','w','style']) $('u-' + k).addEventListener('input', e => setUI(k, e.target.value))
+for (const k of ['theme','accent','fs','w','style','bg']) $('u-' + k).addEventListener('input', e => setUI(k, e.target.value))
 for (const k of ['glow','sound','enter']) $('u-' + k).addEventListener('change', e => setUI(k, e.target.checked))
 
 function beep() {
@@ -1806,14 +1914,14 @@ function beep() {
   } catch {}
 }
 
-$('u-backup').onclick = () => downloadText('gemini-chats.json', JSON.stringify(chats.filter(c => c.messages.length).map(c => ({ id: c.id, title: c.title, pinned: c.pinned, messages: c.messages.map(serializeMessage) }))))
+$('u-backup').onclick = () => downloadText('gemini-chats.json', JSON.stringify(chats.filter(c => c.messages.length).map(c => ({ id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, messages: c.messages.map(serializeMessage) }))))
 $('u-restore').onclick = () => $('u-file').click()
 $('u-file').onchange = async () => {
   try {
     const data = JSON.parse(await $('u-file').files[0].text())
     const have = new Set(chats.map(c => c.id))
     const added = data.filter(c => c && !have.has(c.id) && Array.isArray(c.messages)).map(c => ({
-      id: String(c.id || uid()), title: String(c.title || 'Чат'), pinned: !!c.pinned,
+      id: String(c.id || uid()), title: String(c.title || 'Чат'), pinned: !!c.pinned, folder: String(c.folder || ''),
       messages: c.messages.filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.content).map(m => ({ role: m.role, content: m.content })),
       running: false, ctrl: null, live: null, unread: false,
     }))
@@ -1824,8 +1932,80 @@ $('u-file').onchange = async () => {
   $('u-file').value = ''
 }
 
+let edLang = 'html', edTimer
+function openEditor(code, lang) {
+  edLang = lang
+  $('editor').hidden = false
+  $('ed-code').value = $('ed-view').srcdoc = code
+}
+$('ed-code').oninput = () => { clearTimeout(edTimer); edTimer = setTimeout(() => $('ed-view').srcdoc = $('ed-code').value, 400) }
+$('ed-close').onclick = () => { $('editor').hidden = true; $('ed-view').srcdoc = '' }
+$('ed-save').onclick = () => downloadText('project.' + edLang, $('ed-code').value)
+
+const loadPrompts = () => { try { return JSON.parse(store.get('prompts') || '[]') } catch { return [] } }
+const TABS = {
+  memory: () => [
+    el('div', { className: 'setting-help', textContent: 'Это добавляется к каждому запросу во всех чатах: кто ты, над чем работаешь, как отвечать.' }),
+    el('textarea', { value: store.get('memory') || '', oninput: e => store.set('memory', e.target.value.trim()) }),
+  ],
+  prompts: () => {
+    const list = loadPrompts()
+    const keep = items => { store.set('prompts', JSON.stringify(items)); showTab('prompts') }
+    const name = el('input', { placeholder: 'Название: сохранить текст из поля ввода' })
+    const add = el('button', { textContent: 'Сохранить', onclick: () => { const text = $('text').value.trim(); if (name.value.trim() && text) keep([...list, { name: name.value.trim(), text }]) } })
+    return [...list.map((p, i) => {
+      const line = el('div', { className: 'line' })
+      line.append(el('button', { className: 'grow', textContent: p.name, title: p.text, onclick: () => { $('text').value = p.text; $('hub').hidden = true; $('text').focus() } }), el('button', { textContent: '×', onclick: e => { e.stopPropagation(); keep(list.filter((_, j) => j !== i)) } }))
+      return line
+    }), name, add]
+  },
+  stats: () => {
+    const sum = c => c.messages.reduce((n, m) => n + (m.usage?.total_tokens || 0), 0)
+    const top = chats.filter(c => c.messages.length).map(c => [c.title, sum(c)]).sort((a, b) => b[1] - a[1])
+    const max = top[0]?.[1] || 1
+    const head = el('div', { textContent: 'Чатов: ' + top.length + ', сообщений: ' + chats.reduce((n, c) => n + c.messages.length, 0) + ', токенов: ' + top.reduce((n, t) => n + t[1], 0).toLocaleString('ru') })
+    return [head, ...top.slice(0, 8).flatMap(([title, n]) => [el('div', { className: 'setting-help', textContent: title + ' — ' + n.toLocaleString('ru') }), el('div', { className: 'meter', style: 'width:' + Math.max(1, n / max * 100) + '%' })])]
+  },
+}
+function showTab(tab) {
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab))
+  $('hub-body').replaceChildren(...TABS[tab]())
+}
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = e => { e.stopPropagation(); showTab(b.dataset.tab) })
+$('hub-btn').onclick = () => { $('hub').hidden = false; showTab('memory') }
+$('hub').onmousedown = e => { if (e.target === $('hub')) $('hub').hidden = true }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('hub').hidden = true })
+
+const bg = $('bg'), pen = bg.getContext('2d')
+const dots = Array.from({ length: 110 }, () => [Math.random(), Math.random(), Math.random()])
+let frame
+function drawBg(t = 0) {
+  cancelAnimationFrame(frame)
+  const w = bg.width = bg.clientWidth, h = bg.height = bg.clientHeight
+  if (!UI.bg) return
+  pen.fillStyle = pen.strokeStyle = UI.accent
+  if (UI.bg === 'aurora') for (let i = 0; i < 3; i++) {
+    const x = w * (.5 + .38 * Math.sin(t / (5200 + i * 1700) + i * 2)), y = h * (.2 + .15 * Math.cos(t / 4300 + i))
+    const glow = pen.createRadialGradient(x, y, 0, x, y, w * .4)
+    pen.filter = 'hue-rotate(' + i * 55 + 'deg)'
+    glow.addColorStop(0, UI.accent + '30')
+    glow.addColorStop(1, UI.accent + '00')
+    pen.fillStyle = glow
+    pen.fillRect(0, 0, w, h)
+  }
+  else for (const [x, y, z] of dots) {
+    pen.globalAlpha = .15 + z * .4
+    if (UI.bg === 'stars') { pen.beginPath(); pen.arc(x * w, (y * h + t * .004 * (z + .2)) % h, z * 1.6 + .4, 0, 7); pen.fill() }
+    else { const top = (y * h + t * (.25 + z * .3)) % h; pen.beginPath(); pen.moveTo(x * w, top); pen.lineTo(x * w, top + 8 + z * 14); pen.stroke() }
+  }
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) frame = requestAnimationFrame(drawBg)
+}
+$('u-bg').addEventListener('input', () => drawBg())
+window.addEventListener('resize', () => drawBg())
+
 try {
   applyUI()
+  drawBg()
   $('token').value = store.get('token') || ''
   loadSettings()
   CURRENT_REASONING = Math.max(0, Math.min(3, Number(store.get('reasoning') || '0') || 0))

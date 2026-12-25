@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import pathlib
 import httpx
+from auth import AuthGate
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="gemini-openai-gateway", lifespan=lifespan)
+app.add_middleware(AuthGate)
 
 
 def auth_token(request: Request) -> str:
@@ -115,7 +117,7 @@ def error_response(message: str, status: int, etype: str = "invalid_request_erro
 
 def guard(request: Request):
     expected = (os.getenv("PROXY_AUTH_TOKEN", "") or "").strip()
-    if not expected:
+    if not expected or request.scope.get("app_session"):
         return None
     if not hmac.compare_digest(auth_token(request).encode(), expected.encode()):
         return error_response("Invalid API key provided.", 401, "invalid_request_error", "invalid_api_key")
