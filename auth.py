@@ -1,6 +1,7 @@
 import ctypes
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
@@ -8,6 +9,8 @@ from urllib.parse import parse_qs
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+import passkey
 
 try:  # PR_SET_DUMPABLE=0: команды песочницы не прочитают /proc/<pid>/environ и память сервера
     ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
@@ -19,7 +22,8 @@ API_TOKEN = os.environ.pop("PROXY_AUTH_TOKEN", "").strip()
 SECRET = os.environ.pop("SESSION_SECRET", "").strip() or secrets.token_hex(32)
 KEY = hmac.new(SECRET.encode(), PASSWORD.encode(), hashlib.sha256).digest()
 COOKIE = "session"
-TTL = 30 * 24 * 3600
+IDLE = max(1, int(os.getenv("LOCK_MINUTES", "") or 15)) * 60  # блокировка после простоя
+TTL = IDLE + 90  # клиент продлевает сессию не чаще раза в минуту
 LIMIT, WINDOW = 10, 900
 PUBLIC = {"/", "/health", "/healthz"}
 FAILS = []
@@ -38,7 +42,74 @@ button{background:#8fa6ff;color:#0b0e14;border:0;font-weight:600;cursor:pointer}
 p{color:#ff9d9d;min-height:20px}
 </style></head><body><form method="post" action="/login"><h1>Gemini Chat</h1>
 <input type="password" name="password" placeholder="Пароль" autocomplete="current-password" autofocus required>
-<button>Войти</button><p>__MESSAGE__</p></form></body></html>"""
+<button>Войти</button><button type="button" id="fp" hidden>Войти по отпечатку</button>
+<p id="msg">__MESSAGE__</p></form><script>
+const enc = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+const dec = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
+const post = async (url, data) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j }
+const saved = JSON.parse(localStorage.getItem('passkey') || 'null')
+const fp = document.getElementById('fp')
+if (saved && window.PublicKeyCredential) fp.hidden = false
+fp.onclick = async () => {
+  try {
+    const { challenge } = await post('/passkey/login/options', {})
+    const c = await navigator.credentials.get({ publicKey: { challenge: dec(challenge), userVerification: 'required', allowCredentials: [{ type: 'public-key', id: dec(saved.id) }] } })
+    await post('/passkey/login', { challenge, passkey: saved.passkey, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) } } })
+    location.replace('/chat')
+  } catch (e) { document.getElementById('msg').textContent = e.name === 'NotAllowedError' ? 'Отменено' : e.message }
+}
+</script></body></html>"""
+
+
+def start_session(response):
+    expires = int(time.time()) + TTL
+    response.set_cookie(COOKIE, f"{expires}.{sign(expires)}", max_age=TTL,
+                        httponly=True, secure=True, samesite="strict")
+    return response
+
+
+def password_error(given):
+    """None, если пароль верный; иначе (сообщение, статус). Общий лимит попыток."""
+    now = time.time()
+    FAILS[:] = [t for t in FAILS if now - t < WINDOW]
+    if len(FAILS) >= LIMIT:
+        return "Слишком много попыток. Подождите 15 минут", 429
+    if not PASSWORD or not hmac.compare_digest(str(given).encode(), PASSWORD.encode()):
+        FAILS.append(now)
+        return "Неверный пароль", 401
+    FAILS.clear()
+    return None
+
+
+async def passkey_route(request, path):
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > 20000:
+            return JSONResponse({"error": "Слишком длинный запрос"}, 413)
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        return JSONResponse({"error": "Нужен JSON"}, 415)
+    host = request.headers.get("host", "")
+    try:
+        data = json.loads(body or b"{}")
+        if path == "/passkey/login/options":
+            return JSONResponse({"challenge": passkey.new_challenge("login")})
+        if path == "/passkey/login":
+            passkey.login(KEY, data, host)
+            return start_session(JSONResponse({"ok": True}))
+        if not valid_session(request):
+            return JSONResponse({"error": "Нужен вход"}, 401)
+        if path == "/passkey/register/options":
+            error = password_error(data.get("password", ""))
+            if error:
+                return JSONResponse({"error": error[0]}, error[1])
+            return JSONResponse({"challenge": passkey.new_challenge("register")})
+        if path == "/passkey/register":
+            return JSONResponse({"passkey": passkey.register(KEY, data, host)})
+    except Exception as exc:
+        print("[passkey]", exc.__class__.__name__)
+        return JSONResponse({"error": "Отпечаток не принят"}, 401)
+    return JSONResponse({"error": "Не найдено"}, 404)
 
 
 def page(message="", status=401):
@@ -72,20 +143,11 @@ async def login(request):
         body += chunk
         if len(body) > 4096:
             return page("Слишком длинный запрос", 413)
-    now = time.time()
-    FAILS[:] = [t for t in FAILS if now - t < WINDOW]
-    if len(FAILS) >= LIMIT:
-        return page("Слишком много попыток. Подождите 15 минут", 429)
     given = parse_qs(body.decode("utf-8", "replace")).get("password", [""])[0]
-    if not hmac.compare_digest(given.encode(), PASSWORD.encode()):
-        FAILS.append(now)
-        return page("Неверный пароль")
-    FAILS.clear()
-    expires = int(now) + TTL
-    response = RedirectResponse("/chat", 303)
-    response.set_cookie(COOKIE, f"{expires}.{sign(expires)}", max_age=TTL,
-                        httponly=True, secure=True, samesite="strict")
-    return response
+    error = password_error(given)
+    if error:
+        return page(*error)
+    return start_session(RedirectResponse("/chat", 303))
 
 
 class AuthGate:
@@ -101,6 +163,12 @@ class AuthGate:
         path, method = scope["path"], scope["method"]
         if path == "/login" and method == "POST":
             return await (await login(request))(scope, receive, send)
+        if path.startswith("/passkey/") and method == "POST":
+            return await (await passkey_route(request, path))(scope, receive, send)
+        if path == "/touch" and method == "POST":
+            response = (start_session(JSONResponse({"idle": IDLE})) if valid_session(request)
+                        else JSONResponse({"error": "locked"}, 401))
+            return await response(scope, receive, send)
         if path == "/logout" and method == "POST":
             response = RedirectResponse("/chat", 303)
             response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
