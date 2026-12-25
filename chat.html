@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" defer></script>
@@ -343,6 +343,7 @@ body.zen aside,body.zen header.topbar{display:none}
     </button>
     <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика">✦</button>
     <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)">⬇</button>
+    <button class="icon-btn" id="lock-btn" title="Заблокировать (Ctrl+L)">🔒</button>
     <button class="icon-btn" id="settings-btn" title="Настройки">⚙</button>
     <button class="icon-btn" id="reload" title="Обновить модели">⟳</button>
   </header>
@@ -406,6 +407,7 @@ body.zen aside,body.zen header.topbar{display:none}
   <div class="setting-row"><label for="u-style">Стиль ответа</label><select id="u-style"><option value="">Обычный</option><option value="short">Кратко</option><option value="teacher">Учитель</option><option value="coder">Программист</option><option value="unity">Unity-разработчик</option></select></div>
   <div class="setting-row"><button class="ui-btn" id="u-backup">Сохранить все чаты в файл</button><button class="ui-btn" id="u-restore">Загрузить чаты из файла</button><input type="file" id="u-file" accept=".json" hidden></div>
   <div class="setting-help" id="sync-state">Синхронизация: ожидание</div>
+  <div class="setting-row"><button class="ui-btn" id="fp-add">Добавить вход по отпечатку</button></div>
   <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
   <div class="menu-section">Параметры генерации</div>
   <div class="setting-row">
@@ -531,6 +533,19 @@ function saveSettings() { store.set('global_settings', JSON.stringify(SETTINGS))
 const auth = () => ({ Authorization: 'Bearer ' + ($('token').value || '').trim() })
 
 if (window.marked) marked.setOptions({ breaks: true, gfm: true })
+// Внешняя картинка в ответе модели может унести данные в адресе: показываем ссылку, а не грузим
+if (window.DOMPurify) DOMPurify.addHook('afterSanitizeAttributes', node => {
+  if (node.nodeName === 'A' && node.hasAttribute('href')) { node.setAttribute('target', '_blank'); node.setAttribute('rel', 'noopener noreferrer') }
+  if (node.nodeName !== 'IMG') return
+  const src = node.getAttribute('src') || ''
+  if (/^(data:|blob:|\/files\/)/i.test(src)) return
+  const link = node.ownerDocument.createElement('a')
+  link.setAttribute('href', /^https?:/i.test(src) ? src : '#')
+  link.setAttribute('target', '_blank')
+  link.setAttribute('rel', 'noopener noreferrer')
+  link.textContent = '🖼 Внешняя картинка: ' + src.slice(0, 80)
+  node.replaceWith(link)
+})
 
 function paintBasic(box, role, content) {
   if (role === 'user') {
@@ -542,7 +557,7 @@ function paintBasic(box, role, content) {
   if (!window.marked || !window.DOMPurify || typeof content !== 'string') {
     box.style.whiteSpace = 'pre-wrap'; box.textContent = content || ''; return
   }
-  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content)) }
+  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content), { FORBID_TAGS: ['style', 'form', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math'], FORBID_ATTR: ['style', 'srcset', 'background', 'poster'] }) }
   catch { box.style.whiteSpace = 'pre-wrap'; box.textContent = content || '' }
 }
 
@@ -617,11 +632,11 @@ async function renderMermaid(root) {
     if (!window.mermaid) {
       await new Promise((resolve, reject) => {
         const s = document.createElement('script')
-        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.6.1/mermaid.min.js'
+        s.src = 'https://cdn.jsdelivr.net/npm/mermaid@10.9.8/dist/mermaid.min.js'
         s.onload = resolve; s.onerror = reject
         document.head.appendChild(s)
       })
-      window.mermaid.initialize({ startOnLoad: false, theme: 'dark', themeVariables: { primaryColor: '#d97757', lineColor: '#a8a29e', background: '#1a1917' } })
+      window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', dompurifyConfig: { FORBID_TAGS: ['img', 'image'] }, theme: 'dark', themeVariables: { primaryColor: '#d97757', lineColor: '#a8a29e', background: '#1a1917' } })
     }
     for (const b of blocks) {
       const code = b.dataset.code || ''
@@ -1813,7 +1828,7 @@ document.addEventListener('keydown', e => {
 })
 
 window.addEventListener('beforeunload', e => {
-  if (chats.some(c => c.running)) { e.preventDefault(); e.returnValue = '' }
+  if (!window.locking && chats.some(c => c.running)) { e.preventDefault(); e.returnValue = '' }
 })
 
 window.visualViewport?.addEventListener('resize', () => {
@@ -2095,6 +2110,79 @@ try {
 } catch (err) {
   console.error('init failed:', err)
   try { const box = el('div', { className: 'm error' }); box.textContent = 'Ошибка инициализации: ' + (err?.message || err); $('log').append(box) } catch {}
+}
+</script>
+<script>
+// Блокировка: кнопка, Ctrl+L, простой; и регистрация отпечатка
+{
+  let idle = 15 * 60000, touched = 0
+  const last = () => Number(localStorage.getItem('last-active'))
+  const mark = () => localStorage.setItem('last-active', Date.now())
+  const leave = () => { window.locking = true; document.body.style.visibility = 'hidden'; location.replace('/chat') }
+  const lock = async () => {
+    if (window.locking) return
+    window.locking = true
+    document.body.style.visibility = 'hidden'
+    localStorage.setItem('locked', Date.now())
+    try { await fetch('/logout', { method: 'POST' }) } catch {}
+    location.replace('/chat')
+  }
+  const touch = async () => {
+    touched = Date.now()
+    try {
+      const r = await fetch('/touch', { method: 'POST' })
+      if (r.status === 401) return lock()
+      if (r.ok) idle = (await r.json()).idle * 1000
+    } catch {}
+  }
+  const expired = () => Date.now() - last() > idle
+  const active = () => {
+    if (window.locking) return
+    if (expired()) return lock()
+    if (Date.now() - last() > 1000) mark()
+    if (Date.now() - touched > 60000) touch()
+  }
+  mark(); touch()
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(type, active, { capture: true, passive: true })
+  setInterval(() => { if (chats.some(c => c.running)) active(); else if (expired()) lock() }, 5000)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && expired()) lock() })
+  addEventListener('storage', e => { if (e.key === 'locked') leave() })
+  addEventListener('pageshow', e => { if (e.persisted) location.reload() })
+  addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.code === 'KeyL') { e.preventDefault(); lock() } })
+  document.getElementById('lock-btn').onclick = lock
+
+  const enc = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+  const dec = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
+  const post = async (url, data) => {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error)
+    return j
+  }
+  const button = document.getElementById('fp-add')
+  button.onclick = async e => {
+    e.stopPropagation()
+    if (!window.PublicKeyCredential) { button.textContent = 'Браузер не поддерживает отпечаток'; return }
+    // Поле пароля вместо prompt(), чтобы пароль не был виден на экране
+    let input = document.getElementById('fp-pass')
+    if (!input) {
+      input = Object.assign(document.createElement('input'), { id: 'fp-pass', type: 'password', placeholder: 'Пароль сайта, затем нажми ещё раз' })
+      button.before(input); input.focus(); return
+    }
+    try {
+      const { challenge } = await post('/passkey/register/options', { password: input.value })
+      const c = await navigator.credentials.create({ publicKey: {
+        challenge: dec(challenge), rp: { name: 'Gemini Chat' },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'owner', displayName: 'Владелец' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }
+      } })
+      const { passkey } = await post('/passkey/register', { challenge, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), attestationObject: enc(c.response.attestationObject) } } })
+      localStorage.setItem('passkey', JSON.stringify({ id: c.id, passkey }))
+      input.remove()
+      button.textContent = '✓ Отпечаток добавлен'
+    } catch (error) { button.textContent = error.name === 'NotAllowedError' ? 'Отменено, нажми ещё раз' : 'Ошибка: ' + error.message }
+  }
 }
 </script>
 </body>

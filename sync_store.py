@@ -1,13 +1,17 @@
 import asyncio
+import base64
 import json
 import os
 import pathlib
 import tempfile
 
+import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-DATABASE_URL = os.environ.pop("DATABASE_URL", "").strip()
+TOKEN = os.environ.pop("GITHUB_DB_TOKEN", "").strip()
+REPO = os.getenv("GITHUB_DB_REPO", "").strip() or "Art444666/database"
+API = "https://api.github.com"
 FILE = pathlib.Path(os.getenv("SYNC_FILE") or pathlib.Path(tempfile.gettempdir()) / "sync.json")
 MAX_BYTES = 20 * 1024 * 1024
 LOCK = asyncio.Lock()
@@ -33,20 +37,35 @@ def merge(old, new):
     return result
 
 
-async def update_db(incoming):
-    import asyncpg
-    conn = await asyncpg.connect(DATABASE_URL.split("?")[0], timeout=20,
-                                 ssl=None if "sslmode=disable" in DATABASE_URL else "require")
-    try:
-        await conn.execute("create table if not exists sync_store (id int primary key, data text not null)")
-        async with conn.transaction():
-            await conn.execute("insert into sync_store values (1, '{}') on conflict do nothing")
-            old = json.loads(await conn.fetchval("select data from sync_store where id = 1 for update"))
+async def update_github(incoming):
+    headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    url = f"{API}/repos/{REPO}/contents/sync.json"
+    async with httpx.AsyncClient(headers=headers, timeout=30) as client:
+        for _ in range(3):
+            old, sha = {}, None
+            response = await client.get(url)
+            if response.status_code != 404:  # 404: файла ещё нет
+                response.raise_for_status()
+                info = response.json()
+                sha = info["sha"]
+                if info.get("encoding") != "base64":  # файлы больше 1 МБ
+                    blob = await client.get(f"{API}/repos/{REPO}/git/blobs/{sha}")
+                    blob.raise_for_status()
+                    info = blob.json()
+                old = json.loads(base64.b64decode(info["content"]))
             result = merge(old, incoming)
-            await conn.execute("update sync_store set data = $1 where id = 1", json.dumps(result, ensure_ascii=False))
-        return result
-    finally:
-        await conn.close()
+            if result == old:  # без изменений не коммитим
+                return result
+            data = json.dumps(result, ensure_ascii=False).encode()
+            body = {"message": "sync", "content": base64.b64encode(data).decode()}
+            if sha:
+                body["sha"] = sha
+            response = await client.put(url, json=body)
+            if response.status_code not in (409, 422):  # файл изменился, читаем заново
+                response.raise_for_status()
+                return result
+        response.raise_for_status()
 
 
 def update_file(incoming):
@@ -76,8 +95,9 @@ async def sync_handler(request: Request):
         return JSONResponse({"error": "Неверный JSON"}, 400)
     try:
         async with LOCK:
-            result = await update_db(incoming) if DATABASE_URL else update_file(incoming)
+            result = await update_github(incoming) if TOKEN else update_file(incoming)
     except Exception as exc:
-        print("[sync]", exc.__class__.__name__)
+        status = getattr(getattr(exc, "response", None), "status_code", "")
+        print("[sync]", exc.__class__.__name__, status)
         return JSONResponse({"error": "База недоступна"}, 503)
-    return JSONResponse({**result, "durable": bool(DATABASE_URL)})
+    return JSONResponse({**result, "durable": bool(TOKEN)})
