@@ -405,6 +405,7 @@ body.zen aside,body.zen header.topbar{display:none}
   <div class="menu-section">Поведение</div>
   <div class="setting-row"><label for="u-style">Стиль ответа</label><select id="u-style"><option value="">Обычный</option><option value="short">Кратко</option><option value="teacher">Учитель</option><option value="coder">Программист</option><option value="unity">Unity-разработчик</option></select></div>
   <div class="setting-row"><button class="ui-btn" id="u-backup">Сохранить все чаты в файл</button><button class="ui-btn" id="u-restore">Загрузить чаты из файла</button><input type="file" id="u-file" accept=".json" hidden></div>
+  <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
   <div class="menu-section">Параметры генерации</div>
   <div class="setting-row">
     <label for="s-system">Системный промпт</label>
@@ -1148,11 +1149,7 @@ async function models() {
   $('reload').classList.add('spin')
   try {
     const r = await fetch('/v1/models', { headers: auth() })
-    if (r.status === 401) {
-      $('token').hidden = false
-      document.querySelector('aside').classList.add('open')
-      return
-    }
+    if (r.status === 401) { location.reload(); return }
     if (!r.ok) throw 0
     $('token').hidden = !$('token').value
     const ids = (await r.json()).data.map(m => m.id)
