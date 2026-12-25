@@ -299,6 +299,13 @@ input[type=range]{accent-color:var(--accent)}
 .setting-row select,.ui-btn{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px}
 .setting-row .check{display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px}
 .setting-row .check input{accent-color:var(--accent)}
+.code-tools{display:flex;gap:6px}
+.preview{display:block;width:100%;height:420px;border:0;border-top:1px solid var(--border);background:#fff}
+.follow{max-width:var(--w);margin:-8px auto 20px;display:flex;flex-wrap:wrap;gap:6px}
+.follow button{font-size:12px;padding:5px 12px;border:1px solid var(--border);border-radius:99px;color:var(--text-mute)}
+.follow button:hover{border-color:var(--accent);color:var(--text)}
+.cards-more{align-self:center;font-size:13px;color:var(--text-mute)}
+body.zen aside,body.zen header.topbar{display:none}
 </style>
 </head>
 <body>
@@ -541,6 +548,18 @@ function enhanceCodeBlocks(root) {
           setTimeout(() => e.target.textContent = 'Копировать', 1500)
         }})
       )
+      const tools = el('span', { className: 'code-tools' })
+      const copy = header.lastChild
+      if (lang === 'html' || lang === 'svg') tools.append(el('button', { className: 'code-copy', textContent: '▶ Запустить', onclick: e => {
+        const open = wrapper.querySelector('.preview')
+        if (open) { open.remove(); e.target.textContent = '▶ Запустить'; return }
+        const frame = el('iframe', { className: 'preview', srcdoc: codeText })
+        frame.setAttribute('sandbox', 'allow-scripts')
+        wrapper.append(frame)
+        e.target.textContent = '■ Закрыть'
+      }}))
+      tools.append(el('button', { className: 'code-copy', textContent: 'Скачать', onclick: () => downloadText('code.' + (EXT[lang] || lang || 'txt'), codeText) }), copy)
+      header.append(tools)
       parent.replaceChild(wrapper, pre)
       wrapper.append(header, pre)
       if (window.hljs && lang && lang !== 'text') {
@@ -665,14 +684,18 @@ function updateSendButton(chat) {
 
 function showEmptyTitle(log) {
   const h = new Date().getHours()
+  const part = h < 5 ? 0 : h < 12 ? 1 : h < 18 ? 2 : 3
   const hero = el('div', { className: 'hero' })
   const cards = el('div', { className: 'cards' })
-  for (const [name, hint, prompt] of IDEAS) {
+  const fill = () => cards.replaceChildren(...[...IDEAS].sort(() => Math.random() - .5).slice(0, 4).map(([name, hint, prompt]) => {
     const card = el('button', { textContent: name, onclick: () => { $('text').value = prompt; $('text').focus() } })
     card.append(el('small', { textContent: hint }))
-    cards.append(card)
-  }
-  hero.append(el('div', { className: 'empty-title', textContent: (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + '. Чем помочь?' }), cards)
+    return card
+  }))
+  fill()
+  const pool = GREETINGS[part].concat(GREETINGS[4])
+  const title = el('div', { className: 'empty-title', textContent: pool[Math.floor(Math.random() * pool.length)] })
+  hero.append(title, cards, el('button', { className: 'cards-more', textContent: '🎲 Другие идеи', onclick: fill }))
   log.append(hero)
 }
 
@@ -718,6 +741,8 @@ function render() {
     }
   }
   if (currentChat.live) paintLive(currentChat)
+  const tail = currentChat.messages[currentChat.messages.length - 1]
+  if (!currentChat.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
   if (!log.children.length) showEmptyTitle(log)
   scrollBottom(true)
 }
@@ -1766,7 +1791,46 @@ const IDEAS = [
   ['Придумать идею', 'игра, проект, сюжет', 'Придумай 5 идей для '],
   ['Объяснить тему', 'просто и с примерами', 'Объясни простыми словами: '],
   ['Практика английского', 'диалог с исправлениями', 'Давай поговорим по-английски. Исправляй мои ошибки. Начни диалог.'],
+  ['Мини-игра', 'запустится прямо в чате', 'Сделай играбельную мини-игру одним HTML-файлом: '],
+  ['Скрипт для Unity', 'C# под задачу', 'Напиши C# скрипт для Unity 6, который '],
+  ['Поставить свет', 'кинематографичная сцена', 'Как выставить свет и камеру в Unity, чтобы получить сцену: '],
+  ['Сюжет хоррора', 'атмосфера и твисты', 'Придумай сюжет короткой хоррор-игры про '],
+  ['Ревью кода', 'что улучшить', 'Сделай ревью этого кода и предложи улучшения:\n'],
+  ['Перевести', 'естественно, не дословно', 'Переведи естественно на английский: '],
+  ['План на неделю', 'по шагам', 'Составь план на неделю, чтобы '],
+  ['Собеседование', 'тренировка вопросов', 'Проведи со мной тренировочное собеседование на Junior Unity-разработчика. Задавай по одному вопросу.'],
+  ['Квиз', 'проверь себя', 'Задай мне 5 вопросов по теме, по одному: '],
+  ['Шейдер', 'эффект для игры', 'Напиши шейдер для Unity URP с эффектом '],
+  ['Оживить сайт', 'анимация на HTML', 'Сделай красивую анимацию одним HTML-файлом: '],
+  ['Название', 'для игры или проекта', 'Придумай 10 названий для '],
 ]
+const GREETINGS = [
+  ['Не спится?', 'Ночная смена началась', 'Тишина. Самое время для идей', 'Кто тут кодит ночью?', 'Доброй ночи. Что горит?'],
+  ['Доброе утро. С чего начнём?', 'Кофе готов? Я готов', 'Новый день, новый билд', 'Утро без багов. Пока что', 'Какие планы на сегодня?'],
+  ['Добрый день. Чем помочь?', 'Что сегодня строим?', 'Выкладывай задачу', 'Самое время что-то доделать', 'Как продвигается проект?'],
+  ['Добрый вечер. Что обсудим?', 'Вечерний режим творчества', 'Ещё одна фича перед сном?', 'Чем закончим день?', 'Расскажи, что получилось сегодня'],
+  ['Чем помочь?', 'С возвращением', 'Что придумаем?', 'Есть идея? Давай проверим', 'Я весь внимание', 'Какой баг ловим?', 'Начнём с чего-нибудь крутого', 'Спрашивай что угодно', 'Поехали?', 'Что на уме?'],
+]
+const EXT = { javascript: 'js', python: 'py', csharp: 'cs', typescript: 'ts', markdown: 'md', bash: 'sh', hlsl: 'hlsl' }
+const FOLLOW = [['Продолжить', 'Продолжи.'], ['Короче', 'Сократи прошлый ответ до главного.'], ['Проще', 'Объясни прошлый ответ проще.'], ['Пример', 'Покажи на конкретном примере.'], ['Что дальше?', 'Предложи следующие шаги.']]
+
+function followUps() {
+  const row = el('div', { className: 'follow' })
+  row.append(...FOLLOW.map(([name, prompt]) => el('button', { textContent: name, onclick: () => {
+    const draft = $('text').value, files = currentAttachments
+    currentAttachments = []
+    $('text').value = prompt
+    send()
+    $('text').value = draft
+    currentAttachments = files
+    renderChips()
+  }})))
+  return row
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); document.body.classList.toggle('zen') }
+})
 let UI = { theme: 'night', accent: '#8fa6ff', fs: '15', w: '780', glow: true, sound: false, enter: true, style: '' }
 try { Object.assign(UI, JSON.parse(store.get('ui_prefs') || '{}')) } catch {}
 
