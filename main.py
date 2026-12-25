@@ -5,6 +5,8 @@ import os
 import time
 import json
 import uuid
+import signal
+from urllib.parse import quote
 import asyncio
 import random
 import sys
@@ -12,7 +14,7 @@ import subprocess
 import tempfile
 import pathlib
 import httpx
-from auth import AuthGate
+from auth import API_TOKEN, AuthGate
 from sync_store import sync_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -37,7 +39,7 @@ STREAM_TTL = int(os.getenv("STREAM_TTL", "") or 900)
 
 SANDBOX_TIMEOUT = int(os.getenv("SANDBOX_TIMEOUT", "") or 30)
 SANDBOX_MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "") or 100_000)
-SANDBOX_CWD = os.getenv("SANDBOX_CWD", "") or "/tmp"
+SANDBOX_CWD = os.getenv("SANDBOX_CWD", "") or "/tmp/sandbox"
 SANDBOX_MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "") or 6)
 SANDBOX_SCAN_DIRS = [d for d in (os.getenv("SANDBOX_SCAN_DIRS", "") or SANDBOX_CWD).split(",") if d.strip()]
 
@@ -60,8 +62,11 @@ def is_bad_key(status: int, text: str) -> bool:
     )
 
 
+KEY_ENV = {n: os.environ.pop(n, "") for n in ("GEMINI_API_KEYS", "GEMINI_API_KEY")}
+
+
 def parse_keys(name: str):
-    raw = os.getenv(name, "") or ""
+    raw = KEY_ENV.get(name, "")
     for ch in (";", "\n", "\r", "\t", " "):
         raw = raw.replace(ch, ",")
     return [k.strip() for k in raw.split(",") if k.strip()]
@@ -117,7 +122,7 @@ def error_response(message: str, status: int, etype: str = "invalid_request_erro
 
 
 def guard(request: Request):
-    expected = (os.getenv("PROXY_AUTH_TOKEN", "") or "").strip()
+    expected = API_TOKEN
     if not expected or request.scope.get("app_session"):
         return None
     if not hmac.compare_digest(auth_token(request).encode(), expected.encode()):
@@ -176,6 +181,14 @@ def cleanup_streams():
             task = STREAM_TASKS.pop(sid, None)
             if task and not task.done():
                 task.cancel()
+
+
+def store_file(file_id: str, info: dict):
+    GENERATED_FILES_STORE[file_id] = info
+    while len(GENERATED_FILES_STORE) > 1 and (
+            len(GENERATED_FILES_STORE) > 50
+            or sum(len(str(f["content"])) for f in GENERATED_FILES_STORE.values()) > 80 * 1024 * 1024):
+        GENERATED_FILES_STORE.pop(next(iter(GENERATED_FILES_STORE)))
 
 
 def register_stream(stream_id: str):
@@ -791,7 +804,12 @@ def compact_context(body: dict, max_messages: int = 35):
     system_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
     other_messages = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
     if len(other_messages) > max_messages:
-        recent = other_messages[-max_messages:]
+        start = len(other_messages) - max_messages
+        while start > 0 and other_messages[start].get("role") != "user":
+            start -= 1
+        if start == 0:
+            return body
+        recent = other_messages[start:]
         summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older messages were compacted."}
         body["messages"] = system_messages + [summary_msg] + recent
     return body
@@ -801,7 +819,9 @@ def compact_context(body: dict, max_messages: int = 35):
 @app.get("/")
 @app.get("/health")
 @app.get("/healthz")
-async def health():
+async def health(request: Request):
+    if not request.scope.get("app_session"):
+        return {"status": "ok"}
     return {
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
@@ -825,7 +845,7 @@ async def create_artifact_file(request: Request):
         filename = data.get("filename", "artifact.txt")
         content = data.get("content", "")
         file_id = uuid.uuid4().hex
-        GENERATED_FILES_STORE[file_id] = {"filename": filename, "content": content, "is_binary": False}
+        store_file(file_id, {"filename": str(filename), "content": str(content), "is_binary": False})
         return {"file_id": file_id, "filename": filename, "download_url": f"/files/download/{file_id}"}
     except Exception as exc:
         return error_response(f"Failed to create file: {str(exc)}", 400)
@@ -843,10 +863,10 @@ async def download_artifact_file(file_id: str):
             data = b""
         mt = info.get("mime") or "application/octet-stream"
         return Response(content=data, media_type=mt,
-            headers={"Content-Disposition": f"inline; filename*=UTF-8''{info['filename']}"})
+            headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(info['filename'], safe='')}"})
     return Response(content=(info["content"] or "").encode("utf-8"),
         media_type=info.get("mime") or "text/plain; charset=utf-8",
-        headers={"Content-Disposition": f"inline; filename*=UTF-8''{info['filename']}"})
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(info['filename'], safe='')}"})
 
 
 @app.post("/search")
@@ -957,16 +977,16 @@ def _collect_new_files(snap_before):
                     with open(f, "rb") as fh:
                         data = fh.read()
                     fid = uuid.uuid4().hex
-                    GENERATED_FILES_STORE[fid] = {
+                    store_file(fid, {
                         "filename": f.name,
                         "content": base64.b64encode(data).decode("ascii"),
                         "is_binary": True,
                         "mime": _guess_mime(f.suffix),
-                    }
+                    })
                     collected.append({
                         "name": f.name, "size": size,
                         "url": f"/files/download/{fid}",
-                        "mime": GENERATED_FILES_STORE[fid]["mime"],
+                        "mime": _guess_mime(f.suffix),
                     })
                     total += 1
                     if total >= SANDBOX_MAX_FILES:
@@ -978,20 +998,33 @@ def _collect_new_files(snap_before):
     return collected
 
 
-def _run_bash_subprocess(command: str, timeout: int):
+def _run_process(argv, timeout: int):
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": SANDBOX_CWD, "LANG": "C.UTF-8"}
     try:
-        proc = subprocess.run(
-            ["bash", "-c", command], capture_output=True, text=True,
-            timeout=timeout, cwd=SANDBOX_CWD if os.path.isdir(SANDBOX_CWD) else None,
-        )
-    except subprocess.TimeoutExpired:
-        return False, f"Command timed out after {timeout}s", 124
-    except FileNotFoundError:
-        return False, "bash binary not found on server", 127
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(argv, cwd=SANDBOX_CWD, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=log, start_new_session=True)
+            try:
+                code = proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                code = None
+            try:  # вместе с дочерними процессами
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, AttributeError):
+                proc.kill()
+            proc.wait()
+            log.seek(0)
+            limit = SANDBOX_MAX_OUTPUT + 1 if SANDBOX_MAX_OUTPUT > 0 else -1
+            output = log.read(limit).decode("utf-8", "replace")
     except Exception as exc:
         return False, f"Subprocess error: {exc.__class__.__name__}: {exc}", 1
-    output = (proc.stdout or "") + (proc.stderr or "")
-    return proc.returncode == 0, _truncate_output(output or "Executed successfully with no output."), proc.returncode
+    if code is None:
+        return False, _truncate_output(output + f"\nTimed out after {timeout}s"), 124
+    return code == 0, _truncate_output(output or "Executed successfully with no output."), code
+
+
+def _run_bash_subprocess(command: str, timeout: int):
+    return _run_process(["bash", "-c", command], timeout)
 
 
 def _run_python_subprocess(code: str, timeout: int):
@@ -1002,17 +1035,11 @@ def _run_python_subprocess(code: str, timeout: int):
     except Exception as exc:
         return False, f"Could not write temp file: {exc}", 1
     try:
-        proc = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=timeout)
-        output = (proc.stdout or "") + (proc.stderr or "")
-        return proc.returncode == 0, _truncate_output(output or "Executed successfully with no output."), proc.returncode
-    except subprocess.TimeoutExpired:
-        return False, f"Timed out after {timeout}s", 124
-    except Exception as exc:
-        return False, f"Python subprocess error: {exc.__class__.__name__}: {exc}", 1
+        return _run_process([sys.executable, path], timeout)
     finally:
         try:
             os.unlink(path)
-        except Exception:
+        except OSError:
             pass
 
 
@@ -1033,6 +1060,7 @@ async def sandbox_run(request: Request):
     if not command and not code:
         return error_response("Provide 'command' or 'code'.", 400, "invalid_request_error", "no_code")
 
+    os.makedirs(SANDBOX_CWD, exist_ok=True)
     loop = asyncio.get_event_loop()
     snap = _snapshot_dirs()
     try:

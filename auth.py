@@ -1,3 +1,4 @@
+import ctypes
 import hashlib
 import hmac
 import os
@@ -8,7 +9,13 @@ from urllib.parse import parse_qs
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+try:  # PR_SET_DUMPABLE=0: команды песочницы не прочитают /proc/<pid>/environ и память сервера
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+except (OSError, AttributeError):
+    pass
+
 PASSWORD = os.environ.pop("APP_PASSWORD", "").strip()
+API_TOKEN = os.environ.pop("PROXY_AUTH_TOKEN", "").strip()
 SECRET = os.environ.pop("SESSION_SECRET", "").strip() or secrets.token_hex(32)
 KEY = hmac.new(SECRET.encode(), PASSWORD.encode(), hashlib.sha256).digest()
 COOKIE = "session"
@@ -51,7 +58,7 @@ def valid_session(request):
 
 
 def valid_api_token(request):
-    expected = os.getenv("PROXY_AUTH_TOKEN", "").strip()
+    expected = API_TOKEN
     header = request.headers.get("authorization", "")
     given = header[7:] if header.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
     return bool(expected) and hmac.compare_digest(given.strip().encode(), expected.encode())
