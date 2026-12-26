@@ -2,7 +2,7 @@
 
 Adds `/v1/messages` (JSON + SSE streaming) and `/v1/messages/count_tokens`
 on top of the existing OpenAI-compatible gateway, so Anthropic clients
-(Claude Code, anthropic SDKs) can drive the Gemini / Groq / TokenHarbor
+(Claude Code, anthropic SDKs) can drive the Gemini
 upstreams behind this proxy.
 
 Environment:
