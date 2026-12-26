@@ -851,11 +851,11 @@ def process_reasoning_and_sandbox(body):
     return body
 
 
-async def summarize_history(model: str, text: str):
+async def summarize_history(model: str, text: str, prompt: str = compact.PROMPT):
     """Пересказ старой части чата той же моделью. None, если не получилось."""
     if not gemini_pool.keys:
         gemini_pool.refresh()
-    payload = {"model": model, "messages": [{"role": "system", "content": compact.PROMPT},
+    payload = {"model": model, "messages": [{"role": "system", "content": prompt},
                                             {"role": "user", "content": text}]}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=20.0)) as client:
@@ -929,6 +929,9 @@ app.add_api_route("/s/{sid}", share.view, methods=["GET"])
 app.add_api_route("/share/{chat_id}", share.change, methods=["PUT", "DELETE"])
 
 
+SEARCH_MODEL = os.getenv("SEARCH_MODEL", "gemini-3.1-flash-lite")
+
+
 @app.post("/search")
 async def web_search(request: Request):
     blocked = guard(request)
@@ -949,6 +952,8 @@ async def web_search(request: Request):
             result = await websearch.search(query[:400], deep)
     except Exception as exc:
         return error_response(f"Поиск не удался: {exc.__class__.__name__}", 502, "api_error", "search_error")
+    result = await websearch.compress(
+        result, query[:400], lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT))
     if not result["answer"]:
         return error_response("Поисковики ничего не вернули.", 502, "api_error", "search_error")
     return JSONResponse(result)

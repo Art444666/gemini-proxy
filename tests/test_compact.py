@@ -51,3 +51,21 @@ class CompactTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchCompressTest(unittest.TestCase):
+    def test_summary_and_fallback(self):
+        import asyncio
+        import websearch
+        result = {"answer": "x" * 50000, "sources": [{"title": "t", "url": "https://a.example"}]}
+
+        async def good(text):
+            return "факт [1]"
+
+        async def bad(text):
+            return None
+
+        done = asyncio.run(websearch.compress(result, "q", good))
+        self.assertIn("факт [1]", done["answer"])
+        self.assertIn("https://a.example", done["answer"])
+        self.assertEqual(len(asyncio.run(websearch.compress(result, "q", bad))["answer"]), websearch.RAW_LIMIT)
