@@ -3,7 +3,6 @@ import base64
 import json
 import os
 import pathlib
-import tempfile
 
 import httpx
 from starlette.requests import Request
@@ -12,7 +11,8 @@ from starlette.responses import JSONResponse
 TOKEN = os.environ.pop("GITHUB_DB_TOKEN", "").strip()
 REPO = os.getenv("GITHUB_DB_REPO", "").strip() or "Art444666/database"
 API = "https://api.github.com"
-FILE = pathlib.Path(os.getenv("SYNC_FILE") or pathlib.Path(tempfile.gettempdir()) / "sync.json")
+FILE = pathlib.Path(os.environ["SYNC_FILE"]) if os.getenv("SYNC_FILE") else None
+MEMORY = {}  # без базы: файл в /tmp прочитала бы песочница
 MAX_BYTES = 20 * 1024 * 1024
 LOCK = asyncio.Lock()
 
@@ -31,7 +31,7 @@ def merge(old, new):
             chats[key] = chat
     chats = {k: c for k, c in chats.items() if k not in deleted or number(c.get("updated")) > deleted[k]}
     result = {"chats": chats, "deleted": deleted}
-    for name in ("memory", "prompts"):
+    for name in ("memory", "prompts", "plugins"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
         result[name] = b if isinstance(b, dict) and number(b.get("t")) > number(a.get("t")) else a
     return result
@@ -69,6 +69,9 @@ async def update_github(incoming):
 
 
 def update_file(incoming):
+    if FILE is None:
+        MEMORY.update(merge(MEMORY, incoming))
+        return dict(MEMORY)
     try:
         old = json.loads(FILE.read_text("utf-8"))
     except (OSError, ValueError):

@@ -15,7 +15,9 @@ import tempfile
 import pathlib
 import httpx
 from auth import API_TOKEN, AuthGate
+import sync_store
 from sync_store import sync_handler
+from plugins import fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -98,9 +100,32 @@ class KeyPool:
 gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 
+SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
+                b"GEMINI_API_KEYS", b"GEMINI_API_KEY")
+SANDBOX_LEAK = False
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html"), "rb") as page_file:
+    CHAT_PAGE = page_file.read()  # читаем один раз: песочница не подменит страницу на диске
+
+
+def secrets_visible() -> bool:
+    """Читает /proc так же, как это сделала бы команда из песочницы."""
+    try:
+        seen = subprocess.run(["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null"], capture_output=True,
+                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(name in SECRET_NAMES and value for name, _, value in (e.partition(b"=") for e in seen.split(b"\0")))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global SANDBOX_LEAK
     gemini_pool.refresh()
+    SANDBOX_LEAK = secrets_visible()
+    if SANDBOX_LEAK:
+        print("[security] песочница отключена: секреты видны через /proc")
+    if not sync_store.TOKEN:
+        print("[sync] GITHUB_DB_TOKEN не задан: чаты не сохраняются после перезапуска")
     yield
 
 
@@ -826,8 +851,9 @@ async def health(request: Request):
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
-        "sandbox": True,
-        "local_sandbox": True,
+        "sandbox": not SANDBOX_LEAK,
+        "local_sandbox": not SANDBOX_LEAK,
+        "database": bool(sync_store.TOKEN),
         "native_thinking": True,
         "stream_attach": True,
         "stored_files": len(GENERATED_FILES_STORE),
@@ -1048,6 +1074,8 @@ async def sandbox_run(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
+    if SANDBOX_LEAK:
+        return error_response("Песочница отключена: из неё видны секреты сервера.", 403)
     try:
         body = await request.json()
     except Exception as exc:
@@ -1087,10 +1115,7 @@ async def sandbox_run(request: Request):
 
 @app.get("/chat")
 async def chat_page():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html")
-    if not os.path.exists(path):
-        return error_response("chat.html not found on server.", 404, "api_error", "chat_ui_missing")
-    return FileResponse(path)
+    return Response(CHAT_PAGE, media_type="text/html; charset=utf-8")
 
 
 # ============ Multimodal normalization ============
@@ -1387,13 +1412,16 @@ async def models_handler(request: Request):
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    return error_response(f"Gateway internal error: {exc.__class__.__name__}: {str(exc)[:200]}",
+    print("[error]", exc.__class__.__name__, str(exc)[:200])
+    return error_response(f"Gateway internal error: {exc.__class__.__name__}",
                           500, "api_error", "gateway_error")
 
 
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 app.add_api_route("/sync", sync_handler, methods=["POST"])
+app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
+app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])

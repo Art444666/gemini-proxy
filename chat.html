@@ -320,6 +320,65 @@ body.zen aside,body.zen header.topbar{display:none}
 #editor textarea{resize:none;padding:12px;background:var(--code-bg);font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre}
 #editor iframe{width:100%;height:100%;border:0;background:#fff}
 #editor .line{padding:8px 12px;justify-content:flex-end}
+*{-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation;transition:background .15s,border-color .15s,color .15s,transform .18s cubic-bezier(.3,1.6,.5,1)}
+button:active{transform:scale(.92)}
+.hero,.palette-items>*,#model-menu:not([hidden]),.chip{animation:rise .28s cubic-bezier(.2,.8,.2,1)}
+details[open]>:not(summary){animation:rise .22s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+@keyframes sheetUp{from{transform:translateY(100%)}}
+.empty #log{flex-direction:column;justify-content:safe center;gap:10px}
+.grip,#veil{display:none}
+@media(max-width:700px){
+  #veil{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);cursor:pointer;animation:fadeIn .2s}
+  body:has(#model-menu:not([hidden]),#settings-pop:not([hidden]),#export-menu:not([hidden])) #veil{display:block}
+  #model-menu,#settings-pop,#export-menu,.overlay .palette{position:fixed!important;inset:auto 0 0 0!important;width:100%!important;min-width:0!important;max-width:none!important;max-height:85dvh!important;overflow:auto;overscroll-behavior:contain;border-radius:22px 22px 0 0!important;padding-bottom:max(14px,env(safe-area-inset-bottom))!important;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1)!important;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+  .overlay{padding-top:0}
+  .grip{display:block;position:sticky;top:-8px;z-index:6;flex:0 0 26px;height:26px;width:100%;margin:-4px 0 2px;background:var(--bg-elev);cursor:pointer}
+  #settings-pop .grip{top:-14px;margin-top:-10px}
+  .grip::before{content:'';position:absolute;left:50%;top:10px;width:44px;height:5px;margin-left:-22px;border-radius:3px;background:var(--border-strong)}
+  .model-option,.palette-item,.slash-item{min-height:48px}
+  .setting-row select,.ui-btn,.hub nav button,.setting-row .check{min-height:44px}
+  .r-slider{height:44px}
+  .line button{min-width:40px;min-height:40px}
+  #editor{width:100%;grid-template-rows:1fr 1fr auto;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1)}
+  #editor .line{order:3;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  #editor .line button{flex:1;min-height:46px;background:var(--bg-elev)}
+  header.topbar{gap:2px;padding-left:8px;padding-right:8px}
+  .icon-btn,#menu{min-width:36px;min-height:40px;justify-content:center}
+  .picker-trigger .chevron{display:none}
+  .picker-trigger .model-name{max-width:84px}
+}
+@media(pointer:coarse){
+  .chat-item{min-height:48px}
+  .chat-act,.chat-delete{min-width:36px;min-height:44px}
+  .assistant{flex-direction:column;align-items:stretch}
+  .m-actions{position:static;opacity:.75;width:fit-content;margin:6px 0 0 auto;background:none;border:0;box-shadow:none;white-space:normal}
+  .m-actions button{min-width:38px;min-height:34px}
+  .code-copy{padding:8px 12px}
+  .follow button{padding:9px 14px}
+}
+#toasts{position:fixed;z-index:300;left:12px;right:12px;bottom:calc(96px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+#toasts div{max-width:420px;padding:11px 16px;background:var(--bg-elev);border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.45);font-size:14px;pointer-events:auto;animation:rise .25s cubic-bezier(.2,.8,.2,1)}
+#ask{z-index:250}
+.ask{padding:14px;display:flex;flex-direction:column;gap:8px}
+.ask b{padding:4px 6px;overflow-wrap:anywhere}
+.ask button:not(.grip){min-height:46px;background:var(--bg);border:1px solid var(--border);border-radius:12px;flex-shrink:0}
+.ask button.danger{color:var(--error)}
+footer.composer{position:relative}
+#down{position:absolute;right:16px;bottom:calc(100% + 8px);width:40px;height:40px;padding:0;border-radius:50%;background:var(--bg-elev);border:1px solid var(--border-strong);box-shadow:0 6px 20px rgba(0,0,0,.4);z-index:20;animation:rise .2s}
+.chat-item{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#side-tools{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;border-top:1px solid var(--border);padding-top:8px}
+#side-tools button{margin:0;flex-direction:column;gap:2px;min-height:52px;padding:6px 2px;font-size:11px}
+#side-tools i{font-style:normal;font-size:18px;line-height:1.3}
+#reload.spin{animation:none}
+#reload.spin i{animation:spin .8s linear infinite}
+#plugins input{font-size:16px;min-height:44px}
+#plugins .line button{min-height:44px}
+#plugins small{color:var(--text-dim)}
+#plugins .line .grow{white-space:normal}
+#model-picker{margin-right:auto}
+@media(min-width:701px){#settings-pop,#export-menu{top:auto!important;bottom:12px;left:276px!important;right:auto!important}}
 </style>
 </head>
 <body>
@@ -331,6 +390,14 @@ body.zen aside,body.zen header.topbar{display:none}
   <input class="chat-search" id="chat-search" placeholder="Поиск по чатам…" autocomplete="off">
   <div id="list"></div>
   <input id="token" type="password" placeholder="Токен прокси" hidden>
+  <nav id="side-tools">
+    <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика"><i>✦</i>Память</button>
+    <button class="icon-btn" id="plugins-btn" title="Плагины Claude"><i>🧩</i>Плагины</button>
+    <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)"><i>⬇</i>Экспорт</button>
+    <button class="icon-btn" id="lock-btn" title="Заблокировать (Ctrl+L)"><i>🔒</i>Замок</button>
+    <button class="icon-btn" id="settings-btn" title="Настройки"><i>⚙</i>Настройки</button>
+    <button class="icon-btn" id="reload" title="Обновить модели"><i>⟳</i>Обновить</button>
+  </nav>
 </aside>
 <div id="shade"></div>
 <div class="app">
@@ -341,11 +408,6 @@ body.zen aside,body.zen header.topbar{display:none}
       <span class="reasoning-badge" hidden></span>
       <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
-    <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика">✦</button>
-    <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)">⬇</button>
-    <button class="icon-btn" id="lock-btn" title="Заблокировать (Ctrl+L)">🔒</button>
-    <button class="icon-btn" id="settings-btn" title="Настройки">⚙</button>
-    <button class="icon-btn" id="reload" title="Обновить модели">⟳</button>
   </header>
   <canvas id="bg"></canvas>
   <main id="log"></main>
@@ -432,6 +494,16 @@ body.zen aside,body.zen header.topbar{display:none}
 <div id="hub" class="overlay" hidden><div class="palette hub"><nav><button data-tab="memory">Память</button><button data-tab="prompts">Промпты</button><button data-tab="stats">Статистика</button></nav><div id="hub-body" style="display:contents"></div></div></div>
 <div id="editor" hidden><div class="line"><button id="ed-save">Скачать</button><button id="ed-close">Закрыть</button></div><textarea id="ed-code" spellcheck="false"></textarea><iframe id="ed-view" sandbox="allow-scripts"></iframe></div>
 
+<div id="plugins" class="overlay" hidden><div class="palette hub">
+  <b>Плагины Claude</b>
+  <input id="pl-url" placeholder="GitHub-репозиторий или URL MCP" autocomplete="off">
+  <input id="pl-token" type="password" placeholder="Токен MCP (если нужен)" autocomplete="off">
+  <div class="line"><button class="ui-btn grow" id="pl-add">Установить</button><button class="ui-btn" id="pl-zip">ZIP</button><input type="file" id="pl-file" accept=".zip" hidden></div>
+  <div id="pl-list"></div>
+</div></div>
+
+<div id="ask" class="overlay" hidden><div class="palette ask"></div></div>
+
 <div id="palette-overlay" class="overlay" hidden>
   <div class="palette">
     <input id="palette-input" placeholder="Что сделать? Модель, команда, чат…" autocomplete="off">
@@ -507,7 +579,9 @@ function save() {
     id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage),
   }))
   trackChanges(kept)
-  store.set('chats', JSON.stringify(kept))
+  const json = JSON.stringify(kept)
+  store.set('chats', json)
+  if (store.get('chats') !== json) alert('Память браузера переполнена: новые сообщения не сохраняются. Удали чаты с большими файлами.')
   scheduleSync()
 }
 
@@ -557,7 +631,7 @@ function paintBasic(box, role, content) {
   if (!window.marked || !window.DOMPurify || typeof content !== 'string') {
     box.style.whiteSpace = 'pre-wrap'; box.textContent = content || ''; return
   }
-  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content), { FORBID_TAGS: ['style', 'form', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math'], FORBID_ATTR: ['style', 'srcset', 'background', 'poster'] }) }
+  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content), { FORBID_TAGS: ['style', 'form', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math'], FORBID_ATTR: ['style', 'srcset', 'background', 'poster'], SANITIZE_NAMED_PROPS: true }) }
   catch { box.style.whiteSpace = 'pre-wrap'; box.textContent = content || '' }
 }
 
@@ -681,10 +755,10 @@ function renderList() {
     item.append(status, titleWrap)
     const del = el('button', {
       className: 'chat-delete', textContent: '×',
-      onclick: e => {
+      onclick: async e => {
         e.stopPropagation()
         if (c.running) return
-        if (c.messages.length && !confirm('Удалить чат «' + c.title + '»?')) return
+        if (c.messages.length && await sheet('Удалить чат «' + c.title + '»?', ['Удалить']) !== 0) return
         chats = chats.filter(x => x !== c)
         save()
         open(c === currentChat ? null : currentChat)
@@ -1266,16 +1340,19 @@ async function parseSSEStream(resp, onEvent, signal) {
 }
 
 async function ask(chat, sandbox, ctrl, streamId, from_) {
+  ctrl.signal.addEventListener('abort', () => fetch(`/stream/cancel/${encodeURIComponent(streamId)}`, { method: 'POST', headers: auth() }).catch(() => {}), { once: true })
   let answer = '', reasoning = '', error = '', usage = null, lastId = from_ - 1
   let doneSeen = false
   const calls = []
   const web = $('web').checked
-  const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : [])]
+  const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : []), ...pluginTools()]
 
   const systemBase = (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '') + (store.get('memory') ? '\nЧто ты знаешь о пользователе:\n' + store.get('memory') : '')
   let system = systemBase + ' Сегодня ' + new Date().toISOString().slice(0, 10) + '.'
   if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
+
+  system += skillsPrompt()
 
   const body = { model: CURRENT_MODEL, stream: true, messages: [{ role: 'system', content: system }, ...chat.messages.map(clean)] }
   if (tools.length) body.tools = tools
@@ -1378,6 +1455,7 @@ async function askWithRetry(chat, sandbox, ctrl) {
 }
 
 async function run(name, args, ctrl) {
+  if (name === 'use_skill' || name.startsWith('mcp__')) return pluginRun(name, args, ctrl)
   const search = name === 'web_search'
   const r = await fetch(search ? '/search' : '/sandbox/run', {
     method: 'POST', signal: ctrl.signal,
@@ -1439,7 +1517,7 @@ async function reply(chatRef) {
         }
         try {
           const args = JSON.parse(call.function.arguments)
-          cmd = args.query || args.command || args.code || args.script || ''
+          cmd = args.query || args.command || args.code || args.script || name
           if (chat === currentChat) {
             const ce = document.querySelector('.tool-running .cmd')
             if (ce) ce.textContent = (name === 'web_search' ? 'Ищу: ' : 'Выполняю: ') + cmd.slice(0, 80)
@@ -1496,7 +1574,7 @@ async function send() {
   if (!chat) return
   if (chat.running) { if (chat.ctrl) chat.ctrl.abort(); return }
   if (busy) return
-  const text = $('text').value.trim()
+  const text = expandCommand($('text').value.trim())
   const attachments = currentAttachments.slice()
   if (!text && !attachments.length) return
   if ('Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission() } catch {} }
@@ -2048,7 +2126,7 @@ async function syncNow() {
   syncing = true
   try {
     const meta = readJSON('sync_meta', {})
-    for (const key of ['memory', 'prompts']) {
+    for (const key of ['memory', 'prompts', 'plugins']) {
       const value = store.get(key) || ''
       meta[key] ||= { v: '', t: 0 }
       if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
@@ -2064,6 +2142,7 @@ async function syncNow() {
 
 function applyRemote(data, meta) {
   let changed = false
+  if (!data.durable && !window.dbWarned) { window.dbWarned = true; alert('База не подключена: чаты хранятся только на этом устройстве') }
   Object.assign(deleted, data.deleted)
   chats = chats.filter(c => {
     const gone = !c.running && deleted[c.id] >= (c.updated || 0)
@@ -2079,7 +2158,7 @@ function applyRemote(data, meta) {
     seen.set(chat.id, signature(chat))
     changed = true
   }
-  for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  for (const key of ['memory', 'prompts', 'plugins']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
   store.set('sync_meta', JSON.stringify(meta))
   $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
   if (!changed) return
@@ -2183,6 +2262,293 @@ try {
       button.textContent = '✓ Отпечаток добавлен'
     } catch (error) { button.textContent = error.name === 'NotAllowedError' ? 'Отменено, нажми ещё раз' : 'Ошибка: ' + error.message }
   }
+}
+</script>
+<script>
+{
+  const q = s => document.querySelector(s)
+  const side = q('aside')
+  const phone = matchMedia('(max-width:700px)')
+  const shown = id => !document.getElementById(id).hidden
+  const layers = [
+    ['ask', () => closeSheet()],
+    ['plugins', () => { q('#plugins').hidden = true }],
+    ['palette-overlay', () => closePalette()],
+    ['hub', () => { q('#hub').hidden = true }],
+    ['editor', () => q('#ed-close').click()],
+    ['export-menu', () => { document.body.click(); q('#export-menu').hidden = true }],
+    ['settings-pop', () => closeSettings()],
+    ['model-menu', () => closePicker()]
+  ]
+  const top = () => layers.find(l => shown(l[0]))?.[1] || (side.classList.contains('open') ? () => side.classList.remove('open') : null)
+
+  document.body.append(Object.assign(document.createElement('div'), { id: 'veil' }))
+
+  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask'], ['#plugins .palette', 'plugins']]) {
+    const box = q(sheet), close = layers.find(l => l[0] === id)[1]
+    const grip = Object.assign(document.createElement('div'), { className: 'grip', onclick: e => { e.stopPropagation(); close() } })
+    box.prepend(grip)
+    let start = null, dy = 0
+    box.addEventListener('touchstart', e => {
+      start = null; dy = 0
+      if (!phone.matches || e.touches.length > 1) return
+      if (e.target !== grip) {
+        if (e.target.closest('input,textarea,select,.r-slider')) return
+        for (let n = e.target; n && n !== box.parentElement; n = n.parentElement) if (n.scrollTop > 0) return
+      }
+      start = e.touches[0]
+    }, { passive: true })
+    box.addEventListener('touchmove', e => {
+      if (!start) return
+      const x = e.touches[0].clientX - start.clientX, y = e.touches[0].clientY - start.clientY
+      if (!dy && (y <= 0 || Math.abs(x) > y)) { start = null; return }
+      e.preventDefault()
+      dy = Math.max(1, y)
+      box.style.transition = 'none'
+      box.style.transform = `translateY(${dy}px)`
+    }, { passive: false })
+    const end = () => {
+      start = null
+      box.style.transition = ''
+      if (dy > 90) { box.style.transform = 'translateY(100%)'; setTimeout(() => { close(); box.style.transform = '' }, 180) }
+      else box.style.transform = ''
+      dy = 0
+    }
+    box.addEventListener('touchend', end)
+    box.addEventListener('touchcancel', end)
+  }
+
+  let from = null
+  addEventListener('touchstart', e => {
+    const t = e.touches[0]
+    from = e.touches.length === 1 && !e.target.closest('input,textarea,pre,table,.r-slider,.mermaid-block,#editor') ? { x: t.clientX, y: t.clientY, at: Date.now() } : null
+  }, { passive: true })
+  addEventListener('touchend', e => {
+    if (!from || !phone.matches || Date.now() - from.at > 600 || layers.some(l => shown(l[0]))) return
+    const x = e.changedTouches[0].clientX - from.x, y = e.changedTouches[0].clientY - from.y
+    if (Math.abs(x) < 60 || Math.abs(x) < 2 * Math.abs(y)) return
+    if (x < 0) side.classList.remove('open')
+    else if (from.x < innerWidth / 2) side.classList.add('open')
+  }, { passive: true })
+
+  let pushed = false, going = false
+  const sync = () => {
+    if (going) return
+    const open = phone.matches && !!top()
+    if (open && !pushed) { history.pushState({ layer: 1 }, ''); pushed = true }
+    else if (!open && pushed) { pushed = false; going = true; history.back() }
+  }
+  addEventListener('popstate', () => {
+    if (going) going = false
+    else if (pushed) { pushed = false; top()?.() }
+    setTimeout(sync)
+  })
+  const watch = new MutationObserver(sync)
+  for (const [id] of layers) watch.observe(document.getElementById(id), { attributes: true, attributeFilter: ['hidden'] })
+  watch.observe(side, { attributes: true, attributeFilter: ['class'] })
+  addEventListener('keydown', e => { if (e.key === 'Escape') top()?.() })
+
+  q('#model-picker').addEventListener('click', () => { if (matchMedia('(pointer:coarse)').matches) q('#model-menu .menu-search').blur() })
+}
+</script>
+<script>
+{
+  const byId = id => document.getElementById(id)
+  const toasts = Object.assign(document.createElement('div'), { id: 'toasts' })
+  document.body.append(toasts)
+  window.alert = text => {
+    const box = Object.assign(document.createElement('div'), { textContent: text, onclick: () => box.remove() })
+    toasts.append(box)
+    setTimeout(() => box.remove(), 4000)
+  }
+
+  const layer = byId('ask'), body = layer.querySelector('.ask')
+  let answer = null
+  const done = i => {
+    layer.hidden = true
+    const reply = answer
+    answer = null
+    reply?.(i)
+  }
+  window.sheet = (title, labels) => new Promise(resolve => {
+    answer?.(-1)
+    answer = resolve
+    body.querySelectorAll(':scope>:not(.grip)').forEach(n => n.remove())
+    body.append(Object.assign(document.createElement('b'), { textContent: title }))
+    for (const [i, label] of [...labels, 'Отмена'].entries()) body.append(Object.assign(document.createElement('button'), {
+      textContent: label,
+      className: label.includes('Удалить') ? 'danger' : '',
+      onclick: e => { e.stopPropagation(); done(i < labels.length ? i : -1) }
+    }))
+    layer.hidden = false
+  })
+  window.closeSheet = () => done(-1)
+  layer.onclick = e => { e.stopPropagation(); if (e.target === layer) done(-1) }
+
+  byId('list').addEventListener('contextmenu', async e => {
+    const row = e.target.closest('.row')
+    if (!row || e.target.closest('input')) return
+    e.preventDefault()
+    const [item, pin, dir, ren, del] = row.children
+    const actions = [[pin.classList.contains('on') ? '📌 Открепить' : '📌 Закрепить', pin], ['📁 В папку', dir], ['✎ Переименовать', ren], ['× Удалить', del]]
+    const i = await sheet(item.querySelector('.chat-title')?.textContent || 'Чат', actions.map(a => a[0]))
+    if (i >= 0) actions[i][1].click()
+  })
+
+  const log = byId('log')
+  const down = Object.assign(document.createElement('button'), { id: 'down', textContent: '↓', title: 'Вниз', hidden: true })
+  document.querySelector('footer.composer').append(down)
+  const check = () => { down.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 200 }
+  down.onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' })
+  log.addEventListener('scroll', check, { passive: true })
+
+  let chat = currentChat, count = log.children.length
+  const calm = matchMedia('(prefers-reduced-motion:reduce)')
+  const enter = [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }]
+  new MutationObserver(() => {
+    if (!calm.matches) {
+      if (chat !== currentChat) log.animate([{ opacity: 0 }, { opacity: 1 }], 220)
+      else [...log.children].slice(count).forEach(n => n.animate(enter, { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }))
+    }
+    chat = currentChat
+    count = log.children.length
+    check()
+  }).observe(log, { childList: true })
+}
+</script>
+<script>
+const pluginList = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }
+const mcpTokens = () => { try { return JSON.parse(store.get('mcp-auth')) || {} } catch { return {} } }
+const allSkills = () => pluginList().flatMap(p => p.skills)
+let mcpMap = new Map()
+
+function cleanSchema(s = {}) {
+  s = s.anyOf?.find(x => x.type !== 'null') || s
+  const type = [].concat(s.type || (s.properties ? 'object' : 'string')).find(t => t !== 'null')
+  const out = { type }
+  if (s.description) out.description = s.description
+  if (type === 'string' && s.enum) out.enum = s.enum.filter(v => typeof v === 'string')
+  if (type === 'array') out.items = cleanSchema(s.items)
+  if (type === 'object') {
+    out.properties = Object.fromEntries(Object.entries(s.properties || {}).map(([k, v]) => [k, cleanSchema(v)]))
+    const required = (s.required || []).filter(k => k in out.properties)
+    if (required.length) out.required = required
+  }
+  return out
+}
+
+function pluginTools() {
+  mcpMap = new Map()
+  const tools = []
+  for (const server of pluginList().flatMap(p => p.mcp)) for (const t of server.tools || []) {
+    const name = `mcp__${server.name}__${t.name}`.replace(/[^\w-]/g, '_').slice(0, 64)
+    if (mcpMap.has(name)) continue
+    mcpMap.set(name, { url: server.url, tool: t.name })
+    tools.push({ type: 'function', function: { name, description: (t.description || '').slice(0, 1000), parameters: cleanSchema(t.inputSchema) } })
+  }
+  if (allSkills().length) tools.push({ type: 'function', function: { name: 'use_skill', description: 'Load the instructions of a skill, or one of its bundled files.', parameters: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string' } }, required: ['name'] } } })
+  return tools
+}
+
+function skillsPrompt() {
+  const skills = allSkills()
+  if (!skills.length) return ''
+  return '\nДоступные навыки. Если задача подходит под описание, сначала вызови use_skill и следуй инструкции:\n' + skills.map(s => `- ${s.name}: ${s.description.slice(0, 500)}`).join('\n')
+}
+
+async function pluginApi(path, options) {
+  const r = await fetch(path, { method: 'POST', ...options })
+  const data = await r.json()
+  if (!r.ok) throw new Error(data.error?.message || data.error || r.status)
+  return data
+}
+const callMcp = (url, method, params, signal) => pluginApi('/plugins/mcp', { signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, method, params, token: mcpTokens()[url] }) })
+
+async function pluginRun(name, args, ctrl) {
+  if (name === 'use_skill') {
+    const skill = allSkills().find(s => s.name === args.name)
+    const text = skill && (args.file ? skill.files[args.file] : skill.body + (Object.keys(skill.files).length ? '\n\nФайлы навыка: ' + Object.keys(skill.files).join(', ') : ''))
+    return { ok: !!text, content: text || 'Навык или файл не найден' }
+  }
+  const target = mcpMap.get(name)
+  if (!target) return { ok: false, content: 'Инструмент не найден' }
+  const result = await callMcp(target.url, 'tools/call', { name: target.tool, arguments: args }, ctrl.signal)
+  const content = (result.content || []).map(c => c.text ?? `[${c.type}]`).join('\n')
+  return { ok: !result.isError, content: content.slice(0, 40000) }
+}
+
+function refreshCommands() {
+  for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) if (SLASH_COMMANDS[i].body) SLASH_COMMANDS.splice(i, 1)
+  for (const p of pluginList()) for (const c of p.commands) {
+    const cmd = SLASH_COMMANDS.some(x => x.cmd === '/' + c.name) ? `/${p.name}:${c.name}` : '/' + c.name
+    SLASH_COMMANDS.push({ cmd: cmd.replace(/\s+/g, '-'), desc: c.description || p.name, body: c.body })
+  }
+}
+function expandCommand(text) {
+  const match = text.match(/^(\/\S+)\s*([\s\S]*)$/)
+  const found = match && SLASH_COMMANDS.find(c => c.body && c.cmd === match[1])
+  if (!found) return text
+  return found.body.includes('$ARGUMENTS') ? found.body.replaceAll('$ARGUMENTS', () => match[2]) : `${found.body}\n\n${match[2]}`.trim()
+}
+
+{
+  const savePlugins = list => { store.set('plugins', JSON.stringify(list)); refreshCommands(); renderPlugins(); scheduleSync() }
+  function renderPlugins() {
+    $('pl-list').replaceChildren(...pluginList().map(p => {
+      const row = el('div', { className: 'line' })
+      const info = `навыки: ${p.skills.length} · команды: ${p.commands.length} · MCP-инструменты: ${p.mcp.reduce((n, m) => n + (m.tools?.length || 0), 0)}`
+      const name = el('span', { className: 'grow', textContent: p.name })
+      name.append(el('small', { textContent: ' ' + info }))
+      row.append(name, el('button', { textContent: '×', title: 'Удалить', onclick: async () => {
+        if (await sheet('Удалить плагин «' + p.name + '»?', ['Удалить']) === 0) savePlugins(pluginList().filter(x => x.name !== p.name))
+      } }))
+      return row
+    }))
+  }
+  async function install(load) {
+    $('pl-add').disabled = $('pl-zip').disabled = true
+    $('pl-add').textContent = 'Загрузка…'
+    try {
+      const plugin = await load()
+      const count = plugin.skills.length + plugin.commands.length + plugin.mcp.length
+      if (!count) return alert('Поддерживаемых компонентов не найдено. ' + plugin.skipped.join('; '))
+      const title = `«${plugin.name}»: навыков ${plugin.skills.length}, команд ${plugin.commands.length}, MCP ${plugin.mcp.length}. Ставь только то, чему доверяешь: плагин управляет поведением модели.`
+      if (await sheet(title, ['Установить']) !== 0) return
+      for (const server of plugin.mcp) {
+        try {
+          const token = $('pl-token').value.trim()
+          if (token && plugin.mcp.length === 1) store.set('mcp-auth', JSON.stringify({ ...mcpTokens(), [server.url]: token }))
+          server.tools = (await callMcp(server.url, 'tools/list', {})).tools
+        } catch (e) { alert(`MCP ${server.name}: ${e.message}`) }
+      }
+      const { skipped, ...saved } = plugin
+      savePlugins([...pluginList().filter(p => p.name !== saved.name), saved])
+      $('pl-url').value = $('pl-token').value = ''
+      alert(skipped.length ? 'Установлено. Пропущено: ' + skipped.join('; ') : 'Плагин установлен')
+    } catch (e) {
+      alert('Не удалось установить: ' + e.message)
+    } finally {
+      $('pl-add').disabled = $('pl-zip').disabled = false
+      $('pl-add').textContent = 'Установить'
+    }
+  }
+  $('pl-add').onclick = () => {
+    const url = $('pl-url').value.trim()
+    if (!url) return
+    install(() => url.startsWith('https://github.com/')
+      ? pluginApi('/plugins/fetch', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
+      : Promise.resolve({ name: new URL(url).hostname, skills: [], commands: [], mcp: [{ name: new URL(url).hostname.split('.')[0], url }], skipped: [] }))
+  }
+  $('pl-zip').onclick = () => $('pl-file').click()
+  $('pl-file').onchange = () => {
+    const file = $('pl-file').files[0]
+    if (file) install(() => pluginApi('/plugins/fetch?name=' + encodeURIComponent(file.name.replace(/\.zip$/i, '')), { headers: { 'Content-Type': 'application/zip' }, body: file }))
+    $('pl-file').value = ''
+  }
+  $('plugins-btn').onclick = () => { $('plugins').hidden = false; renderPlugins() }
+  $('plugins').onmousedown = e => { if (e.target === $('plugins')) $('plugins').hidden = true }
+  $('text').addEventListener('focus', refreshCommands)
+  refreshCommands()
 }
 </script>
 </body>
