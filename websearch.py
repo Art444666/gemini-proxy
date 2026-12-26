@@ -150,7 +150,6 @@ async def search(query: str) -> dict:
 
 
 async def read_url(url: str) -> dict:
-    url = re.sub(r"^http://", "https://", url)
     async with httpx.AsyncClient(headers=HEADERS, timeout=15) as client:
         text = page_text(await fetch(client, url))[:12000]
     return {"answer": text, "queries": [url], "sources": [{"title": url, "url": url}]}
