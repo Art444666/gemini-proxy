@@ -320,6 +320,44 @@ body.zen aside,body.zen header.topbar{display:none}
 #editor textarea{resize:none;padding:12px;background:var(--code-bg);font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre}
 #editor iframe{width:100%;height:100%;border:0;background:#fff}
 #editor .line{padding:8px 12px;justify-content:flex-end}
+*{-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation;transition:background .15s,border-color .15s,color .15s,transform .18s cubic-bezier(.3,1.6,.5,1)}
+button:active{transform:scale(.92)}
+.hero,.palette-items>*,#model-menu:not([hidden]),.chip{animation:rise .28s cubic-bezier(.2,.8,.2,1)}
+details[open]>:not(summary){animation:rise .22s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+@keyframes sheetUp{from{transform:translateY(100%)}}
+.empty #log{flex-direction:column;justify-content:safe center;gap:10px}
+.grip,#veil{display:none}
+@media(max-width:700px){
+  #veil{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);cursor:pointer;animation:fadeIn .2s}
+  body:has(#model-menu:not([hidden]),#settings-pop:not([hidden]),#export-menu:not([hidden])) #veil{display:block}
+  #model-menu,#settings-pop,#export-menu,.overlay .palette{position:fixed!important;inset:auto 0 0 0!important;width:100%!important;min-width:0!important;max-width:none!important;max-height:85dvh!important;overflow:auto;overscroll-behavior:contain;border-radius:22px 22px 0 0!important;padding-bottom:max(14px,env(safe-area-inset-bottom))!important;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1)!important;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+  .overlay{padding-top:0}
+  .grip{display:block;position:sticky;top:-8px;z-index:6;flex:0 0 26px;height:26px;width:100%;margin:-4px 0 2px;background:var(--bg-elev);cursor:pointer}
+  #settings-pop .grip{top:-14px;margin-top:-10px}
+  .grip::before{content:'';position:absolute;left:50%;top:10px;width:44px;height:5px;margin-left:-22px;border-radius:3px;background:var(--border-strong)}
+  .model-option,.palette-item,.slash-item{min-height:48px}
+  .setting-row select,.ui-btn,.hub nav button,.setting-row .check{min-height:44px}
+  .r-slider{height:44px}
+  .line button{min-width:40px;min-height:40px}
+  #editor{width:100%;grid-template-rows:1fr 1fr auto;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1)}
+  #editor .line{order:3;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  #editor .line button{flex:1;min-height:46px;background:var(--bg-elev)}
+  header.topbar{gap:2px;padding-left:8px;padding-right:8px}
+  .icon-btn,#menu{min-width:36px;min-height:40px;justify-content:center}
+  .picker-trigger .chevron{display:none}
+  .picker-trigger .model-name{max-width:84px}
+}
+@media(pointer:coarse){
+  .chat-item{min-height:48px}
+  .chat-act,.chat-delete{min-width:36px;min-height:44px}
+  .assistant{flex-direction:column;align-items:stretch}
+  .m-actions{position:static;opacity:.75;width:fit-content;margin:6px 0 0 auto;background:none;border:0;box-shadow:none;white-space:normal}
+  .m-actions button{min-width:38px;min-height:34px}
+  .code-copy{padding:8px 12px}
+  .follow button{padding:9px 14px}
+}
 </style>
 </head>
 <body>
@@ -2183,6 +2221,91 @@ try {
       button.textContent = '✓ Отпечаток добавлен'
     } catch (error) { button.textContent = error.name === 'NotAllowedError' ? 'Отменено, нажми ещё раз' : 'Ошибка: ' + error.message }
   }
+}
+</script>
+<script>
+{
+  const q = s => document.querySelector(s)
+  const side = q('aside')
+  const phone = matchMedia('(max-width:700px)')
+  const shown = id => !document.getElementById(id).hidden
+  const layers = [
+    ['palette-overlay', () => closePalette()],
+    ['hub', () => { q('#hub').hidden = true }],
+    ['editor', () => q('#ed-close').click()],
+    ['export-menu', () => { document.body.click(); q('#export-menu').hidden = true }],
+    ['settings-pop', () => closeSettings()],
+    ['model-menu', () => closePicker()]
+  ]
+  const top = () => layers.find(l => shown(l[0]))?.[1] || (side.classList.contains('open') ? () => side.classList.remove('open') : null)
+
+  document.body.append(Object.assign(document.createElement('div'), { id: 'veil' }))
+
+  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay']]) {
+    const box = q(sheet), close = layers.find(l => l[0] === id)[1]
+    const grip = Object.assign(document.createElement('div'), { className: 'grip', onclick: e => { e.stopPropagation(); close() } })
+    box.prepend(grip)
+    let start = null, dy = 0
+    box.addEventListener('touchstart', e => {
+      start = null; dy = 0
+      if (!phone.matches || e.touches.length > 1) return
+      if (e.target !== grip) {
+        if (e.target.closest('input,textarea,select,.r-slider')) return
+        for (let n = e.target; n && n !== box.parentElement; n = n.parentElement) if (n.scrollTop > 0) return
+      }
+      start = e.touches[0]
+    }, { passive: true })
+    box.addEventListener('touchmove', e => {
+      if (!start) return
+      const x = e.touches[0].clientX - start.clientX, y = e.touches[0].clientY - start.clientY
+      if (!dy && (y <= 0 || Math.abs(x) > y)) { start = null; return }
+      e.preventDefault()
+      dy = Math.max(1, y)
+      box.style.transition = 'none'
+      box.style.transform = `translateY(${dy}px)`
+    }, { passive: false })
+    const end = () => {
+      start = null
+      box.style.transition = ''
+      if (dy > 90) { box.style.transform = 'translateY(100%)'; setTimeout(() => { close(); box.style.transform = '' }, 180) }
+      else box.style.transform = ''
+      dy = 0
+    }
+    box.addEventListener('touchend', end)
+    box.addEventListener('touchcancel', end)
+  }
+
+  let from = null
+  addEventListener('touchstart', e => {
+    const t = e.touches[0]
+    from = e.touches.length === 1 && !e.target.closest('input,textarea,pre,table,.r-slider,.mermaid-block,#editor') ? { x: t.clientX, y: t.clientY, at: Date.now() } : null
+  }, { passive: true })
+  addEventListener('touchend', e => {
+    if (!from || !phone.matches || Date.now() - from.at > 600 || layers.some(l => shown(l[0]))) return
+    const x = e.changedTouches[0].clientX - from.x, y = e.changedTouches[0].clientY - from.y
+    if (Math.abs(x) < 60 || Math.abs(x) < 2 * Math.abs(y)) return
+    if (x < 0) side.classList.remove('open')
+    else if (from.x < innerWidth / 2) side.classList.add('open')
+  }, { passive: true })
+
+  let pushed = false, going = false
+  const sync = () => {
+    if (going) return
+    const open = phone.matches && !!top()
+    if (open && !pushed) { history.pushState({ layer: 1 }, ''); pushed = true }
+    else if (!open && pushed) { pushed = false; going = true; history.back() }
+  }
+  addEventListener('popstate', () => {
+    if (going) going = false
+    else if (pushed) { pushed = false; top()?.() }
+    setTimeout(sync)
+  })
+  const watch = new MutationObserver(sync)
+  for (const [id] of layers) watch.observe(document.getElementById(id), { attributes: true, attributeFilter: ['hidden'] })
+  watch.observe(side, { attributes: true, attributeFilter: ['class'] })
+  addEventListener('keydown', e => { if (e.key === 'Escape') top()?.() })
+
+  q('#model-picker').addEventListener('click', () => { if (matchMedia('(pointer:coarse)').matches) q('#model-menu .menu-search').blur() })
 }
 </script>
 </body>
