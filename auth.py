@@ -177,7 +177,8 @@ class AuthGate:
             response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
             return await response(scope, receive, send)
         scope["app_session"] = valid_session(request)
-        if path not in PUBLIC and not scope["app_session"] and not valid_api_token(request):
+        shared = method == "GET" and path.startswith("/s/")
+        if not shared and path not in PUBLIC and not scope["app_session"] and not valid_api_token(request):
             if path == "/chat":
                 response = page() if PASSWORD else page("На сервере не задан APP_PASSWORD", 503)
             else:

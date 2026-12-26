@@ -119,21 +119,21 @@ def merge(lists: list, limit: int = 8) -> list:
     return result[:limit]
 
 
-async def search(query: str) -> dict:
+async def search(query: str, deep: bool = False) -> dict:
     async with httpx.AsyncClient(headers=HEADERS, timeout=12, follow_redirects=True) as client:
         answers = await asyncio.gather(*(engine(client, query) for engine in ENGINES.values()),
                                        return_exceptions=True)
     found = {name: ([] if isinstance(a, BaseException) else a) for name, a in zip(ENGINES, answers)}
     errors = {name: str(getattr(getattr(a, "response", None), "status_code", "") or a.__class__.__name__)
               for name, a in zip(ENGINES, answers) if isinstance(a, BaseException)}
-    web = merge([found[n] for n in ("bing", "wikipedia")])
+    web = merge([found[n] for n in ("bing", "wikipedia")], 12 if deep else 8)
     async with httpx.AsyncClient(headers=HEADERS, timeout=8) as client:
         async def read(item):
             try:
                 return page_text(await asyncio.wait_for(fetch(client, item["url"]), 10))[:2500]
             except Exception:
                 return ""
-        pages = await asyncio.gather(*map(read, web[:3]))
+        pages = await asyncio.gather(*map(read, web[:6 if deep else 3]))
     blocks = []
     for number, item in enumerate(web):
         text = f"[{number + 1}] {item['title']}\n{item['url']}\n{item['snippet']}"

@@ -19,6 +19,7 @@ from auth import API_TOKEN, AuthGate
 import sync_store
 import compact
 import sandbox_store
+import share
 import websearch
 from sync_store import sync_handler
 from plugins import catalog_handler, fetch_handler, mcp_handler
@@ -924,13 +925,18 @@ async def download_artifact_file(file_id: str):
         headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(info['filename'], safe='')}"})
 
 
+app.add_api_route("/s/{sid}", share.view, methods=["GET"])
+app.add_api_route("/share/{chat_id}", share.change, methods=["PUT", "DELETE"])
+
+
 @app.post("/search")
 async def web_search(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
     try:
-        query = str((await request.json())["query"]).strip()
+        data = await request.json()
+        query, deep = str(data["query"]).strip(), data.get("deep") is True
     except Exception:
         query = ""
     if not query:
@@ -940,7 +946,7 @@ async def web_search(request: Request):
         if query.startswith(("https://", "http://")) and " " not in query:
             result = await websearch.read_url(query)
         else:
-            result = await websearch.search(query[:400])
+            result = await websearch.search(query[:400], deep)
     except Exception as exc:
         return error_response(f"Поиск не удался: {exc.__class__.__name__}", 502, "api_error", "search_error")
     if not result["answer"]:
