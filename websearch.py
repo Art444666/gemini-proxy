@@ -180,11 +180,15 @@ async def compress(result: dict, query: str, summarize) -> dict:
     return {**result, "answer": answer, "compressed": True}
 
 
-async def selfcheck():
+async def selfcheck(summarize=None):
     """Строка в логах после запуска: какие источники отвечают с этого сервера."""
     try:
         result = await search("Python 3.14 release date")
         print(f"[search] проверка: {result['engines']}, ошибки: {result['errors']}, страниц прочитано: "
               f"{result['answer'].count('Текст страницы')}, первые: {[s['url'] for s in result['sources'][:4]]}", flush=True)
+        if summarize:
+            small = await compress(result, "Python 3.14 release date", summarize)
+            print(f"[search] сжатие: {'да' if small.get('compressed') else 'нет'}, символов "
+                  f"{len(result['answer'])} -> {len(small['answer'])}", flush=True)
     except Exception as exc:
         print(f"[search] проверка не прошла: {exc.__class__.__name__}", flush=True)

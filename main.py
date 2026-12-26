@@ -153,7 +153,8 @@ async def lifespan(app: FastAPI):
           f"{'отключена, секреты видны через /proc' if SANDBOX_LEAK else 'включена'}", flush=True)
     if not sync_store.TOKEN:
         print("[sync] GITHUB_DB_TOKEN не задан: чаты не сохраняются после перезапуска")
-    check = asyncio.create_task(websearch.selfcheck())
+    check = asyncio.create_task(websearch.selfcheck(
+        lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT)))
     yield
     check.cancel()
 
