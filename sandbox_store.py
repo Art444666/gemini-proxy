@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import stat
+import tempfile
 import zipfile
 
 import httpx
@@ -70,6 +71,12 @@ def unpack(data: bytes, root: str):
                 continue
 
 
+def archive_digest(data: bytes):
+    with tempfile.TemporaryDirectory() as folder:
+        unpack(data, folder)
+        return pack(folder)[1]
+
+
 EMPTY = hashlib.sha256().hexdigest()
 
 
@@ -104,8 +111,9 @@ class Store:
                                 f"{sync_store.API}/repos/{sync_store.REPO}/git/blobs/{info['sha']}")
                             blob.raise_for_status()
                             info = blob.json()
-                        await asyncio.to_thread(unpack, base64.b64decode(info["content"]), root)
-                        self.digest = (await asyncio.to_thread(pack, root))[1]
+                        archive = base64.b64decode(info["content"])
+                        await asyncio.to_thread(unpack, archive, root)
+                        self.digest = await asyncio.to_thread(archive_digest, archive)
                 self.ready = True
             except (httpx.HTTPError, OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
                 print(f"[sandbox] файлы не восстановлены: {exc.__class__.__name__}", flush=True)
