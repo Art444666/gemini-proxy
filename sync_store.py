@@ -21,6 +21,21 @@ def number(value):
     return value if isinstance(value, (int, float)) else 0
 
 
+def merge_plugins(old, new):
+    """Плагины объединяются по одному: у каждого свой t, удалённый остаётся пометкой."""
+    items = {}
+    for blob in (old, new):
+        try:
+            for plugin in json.loads((blob or {}).get("v") or "[]"):
+                known = items.get(plugin["name"])
+                if known is None or number(plugin.get("t")) > number(known.get("t")):
+                    items[plugin["name"]] = plugin
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+    stamp = max((number(p.get("t")) for p in items.values()), default=0)
+    return {"v": json.dumps(list(items.values()), ensure_ascii=False, separators=(",", ":")), "t": stamp}
+
+
 def merge(old, new):
     deleted = dict(old.get("deleted", {}))
     for key, stamp in (new.get("deleted") or {}).items():
@@ -31,9 +46,10 @@ def merge(old, new):
             chats[key] = chat
     chats = {k: c for k, c in chats.items() if k not in deleted or number(c.get("updated")) > deleted[k]}
     result = {"chats": chats, "deleted": deleted}
-    for name in ("memory", "prompts", "plugins"):
+    for name in ("memory", "prompts"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
         result[name] = b if isinstance(b, dict) and number(b.get("t")) > number(a.get("t")) else a
+    result["plugins"] = merge_plugins(old.get("plugins"), new.get("plugins"))
     return result
 
 

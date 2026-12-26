@@ -5,6 +5,8 @@ import json
 import posixpath
 import re
 import socket
+import time
+import tomllib
 import zipfile
 from urllib.parse import urlsplit
 
@@ -12,7 +14,11 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-MAX_ZIP = 10 * 1024 * 1024
+MAX_ZIP = 30 * 1024 * 1024
+MARKETS = ("anthropics/claude-plugins-official", "anthropics/knowledge-work-plugins", "anthropics/skills")
+MANIFESTS = (".claude-plugin", ".codex-plugin", ".cursor-plugin", ".kimi-plugin", ".plugin")
+REPO = re.compile(r"^(?:https://github\.com/|git@github\.com:)?([\w-][\w.-]*)/([\w.-]+?)(?:\.git)?/?$")
+CACHE = {}
 MAX_FILE = 100 * 1024
 MAX_TOTAL = 600 * 1024
 GITHUB = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/tree/([\w.-]+)(?:/(.*?))?)?/?$")
@@ -32,12 +38,19 @@ def frontmatter(text):
     return meta, match[2]
 
 
-def parse(data, fallback, sub=""):
+def parse(data, fallback, sub="", only=None):
     archive = zipfile.ZipFile(io.BytesIO(data))
     infos = {i.filename: i for i in archive.infolist() if not i.is_dir()}
-    if sub:
-        infos = {n: i for n, i in infos.items() if f"/{sub.strip('/')}/" in "/" + n}
-    result = {"name": fallback, "skills": [], "commands": [], "mcp": [], "skipped": []}
+    tops = {n.split("/", 1)[0] for n in infos}
+    if len(tops) == 1 and all("/" in n for n in infos):  # архив GitHub: общая верхняя папка
+        infos = {n.split("/", 1)[1]: i for n, i in infos.items()}
+    sub = sub.removeprefix("./").strip("/")
+    if sub and sub != ".":
+        infos = {n[len(sub) + 1:]: i for n, i in infos.items() if n.startswith(sub + "/")}
+    if only:
+        wanted = tuple(p.removeprefix("./").strip("/") + "/" for p in only)
+        infos = {n: i for n, i in infos.items() if n.startswith(wanted)}
+    result = {"name": fallback, "description": "", "skills": [], "commands": [], "mcp": [], "skipped": []}
     total = 0
 
     def read(name):
@@ -53,41 +66,71 @@ def parse(data, fallback, sub=""):
         total += info.file_size
         return text
 
-    for name in sorted(infos):
-        base, path = posixpath.basename(name), "/" + name
-        if base == "SKILL.md":
-            text = read(name)
-            if text is None:
+    def add_mcp(servers):
+        for key, server in servers.items() if isinstance(servers, dict) else []:
+            if not isinstance(server, dict) or any(m["name"] == key for m in result["mcp"]):
                 continue
-            meta, body = frontmatter(text)
-            root = name[:-len(base)]
-            files = {n[len(root):]: read(n) for n in sorted(infos)
-                     if n != name and n.startswith(root) and n.endswith((".md", ".txt", ".json", ".py", ".sh", ".js", ".cs"))} if root else {}
-            result["skills"].append({"name": meta.get("name") or posixpath.basename(root.rstrip("/")) or fallback,
-                                     "description": meta.get("description", ""), "body": body,
-                                     "files": {k: v for k, v in files.items() if v is not None}})
-        elif "/commands/" in path and base.endswith(".md"):
-            text = read(name)
-            if text is not None:
+            url = str(server.get("httpUrl") or server.get("url") or "")
+            if url.startswith("https://") and "${" not in url and server.get("type") != "sse":
+                result["mcp"].append({"name": key, "url": url})
+            else:
+                result["skipped"].append(f"MCP {key}: нужен локальный запуск, SSE или переменные окружения")
+
+    skill_dirs = []
+    for name in sorted(infos):
+        parts = name.split("/")
+        base, folder = parts[-1], parts[-2] if len(parts) > 1 else ""
+        try:
+            if base == "SKILL.md":
+                text = read(name)
+                if text is None:
+                    continue
                 meta, body = frontmatter(text)
-                result["commands"].append({"name": base[:-3], "description": meta.get("description", ""), "body": body})
-        elif base == ".mcp.json" or path.endswith("/.claude-plugin/plugin.json"):
-            try:
+                skill = {"name": meta.get("name") or folder or fallback,
+                         "description": meta.get("description", ""), "body": body, "files": {}}
+                result["skills"].append(skill)
+                if folder:
+                    skill_dirs.append((name[:-len(base)], skill))
+            elif "commands" in parts[:-1] and base.endswith((".md", ".toml")):
+                text = read(name)
+                if text is None:
+                    continue
+                if base.endswith(".toml"):  # команды расширений Gemini CLI
+                    meta = tomllib.loads(text)
+                    body = str(meta.get("prompt", "")).replace("{{args}}", "$ARGUMENTS")
+                else:
+                    meta, body = frontmatter(text)
+                result["commands"].append({"name": base.rsplit(".", 1)[0],
+                                           "description": str(meta.get("description", "")), "body": body})
+            elif folder == "agents" and base.endswith(".md"):  # субагент становится навыком-ролью
+                text = read(name)
+                if text is not None:
+                    meta, body = frontmatter(text)
+                    result["skills"].append({"name": meta.get("name") or base[:-3], "body": body, "files": {},
+                                             "description": meta.get("description", "")})
+            elif base in (".mcp.json", "mcp.json", "gemini-extension.json") or (
+                    base == "plugin.json" and (folder in MANIFESTS or len(parts) == 1)):
                 config = json.loads(read(name) or "{}")
-                if base == "plugin.json":
-                    result["name"] = config.get("name") or fallback
-                servers = config.get("mcpServers", config if base == ".mcp.json" else {})
-                for key, server in servers.items() if isinstance(servers, dict) else []:
-                    url = server.get("url", "")
-                    if url.startswith("https://") and "${" not in url and server.get("type") != "sse":
-                        result["mcp"].append({"name": key, "url": url})
-                    else:
-                        result["skipped"].append(f"MCP {key}: нужен локальный запуск, SSE или переменные окружения")
-            except (ValueError, AttributeError):
-                result["skipped"].append(f"{name}: неверный JSON")
-        elif "/hooks/" in path or "/agents/" in path:
-            result["skipped"].append(f"{name}: хуки и агенты не поддерживаются")
-    result["skipped"] = result["skipped"][:20]
+                if base in ("plugin.json", "gemini-extension.json"):
+                    result["name"] = config.get("name") or result["name"]
+                    result["description"] = str(config.get("description", ""))[:500]
+                    add_mcp(config.get("mcpServers"))
+                else:
+                    add_mcp(config.get("mcpServers", config))
+            elif "hooks" in parts[:-1]:
+                result["skipped"].append(f"{name}: хуки не поддерживаются")
+            elif base == "package.json" and '"dsh"' in (read(name) or ""):
+                result["skipped"].append("код плагина dsh не запускается в веб-чате, взят только текст")
+        except (ValueError, AttributeError, TypeError):
+            result["skipped"].append(f"{name}: неверный формат")
+    # файлы навыков читаем после всех SKILL.md, чтобы они не съели лимит
+    for root, skill in skill_dirs:
+        for n in sorted(infos):
+            if n.startswith(root) and n != root + "SKILL.md" and n.endswith((".md", ".txt", ".json", ".py", ".sh", ".js", ".cs")):
+                text = read(n)
+                if text is not None:
+                    skill["files"][n[len(root):]] = text
+    result["skipped"] = result["skipped"][:8]
     return result
 
 
@@ -99,7 +142,7 @@ async def download(url, headers):
             async for chunk in response.aiter_bytes():
                 body += chunk
                 if len(body) > MAX_ZIP:
-                    raise ValueError("Архив больше 10 МБ")
+                    raise ValueError("Архив больше 30 МБ")
     return bytes(body)
 
 
@@ -159,6 +202,76 @@ def failure(exc):
     return JSONResponse({"error": text}, 400)
 
 
+def entry(item, market):
+    """Запись marketplace.json -> откуда качать. None, если источник не на GitHub."""
+    source = item.get("source")
+    if isinstance(source, str):
+        url, path, ref = market, source, ""
+    elif isinstance(source, dict):
+        url = source.get("repo") or source.get("url") or ""
+        path, ref = source.get("path") or "", source.get("sha") or source.get("ref") or ""
+    else:
+        return None
+    if not REPO.match(str(url)):
+        return None
+    return {"name": str(item.get("name", "")), "description": str(item.get("description", ""))[:300],
+            "category": str(item.get("category", "")), "market": market, "url": url, "path": path, "ref": ref,
+            "skills": item.get("skills") if isinstance(item.get("skills"), list) else []}
+
+
+async def market_entries(repo):
+    cached = CACHE.get(repo)
+    if cached and time.time() - cached[0] < 3600:
+        return cached[1]
+    url = f"https://raw.githubusercontent.com/{repo}/HEAD/.claude-plugin/marketplace.json"
+    data = json.loads(await download(url, {"User-Agent": "gemini-chat"}))
+    root = str((data.get("metadata") or {}).get("pluginRoot") or "")
+    items = []
+    for item in data["plugins"]:
+        if root and isinstance(item.get("source"), str) and not item["source"].startswith("."):
+            item["source"] = posixpath.join(root, item["source"])
+        found = entry(item, repo)
+        if found:
+            items.append(found)
+    if len(CACHE) >= 20:
+        CACHE.clear()
+    CACHE[repo] = (time.time(), items)
+    return items
+
+
+async def catalog_handler(request: Request):
+    if not request.scope.get("app_session"):
+        return JSONResponse({"error": "Нужен вход по паролю"}, 403)
+    try:
+        match = REPO.match(str((await request.json()).get("market") or ""))
+        markets = (f"{match[1]}/{match[2]}",) if match else MARKETS
+        results = await asyncio.gather(*map(market_entries, markets), return_exceptions=True)
+        if all(isinstance(r, Exception) for r in results):
+            raise results[0]
+        unique = {}
+        for items in results:
+            for item in items if isinstance(items, list) else []:
+                unique.setdefault(item["name"], item)
+        return JSONResponse({"plugins": list(unique.values())})
+    except Exception as exc:
+        return failure(exc)
+
+
+async def fetch_repo(url, path="", ref="", only=None, name=""):
+    match = REPO.match(url)
+    if not match or (ref and (not re.fullmatch(r"[\w./-]+", ref) or ".." in ref)):
+        raise ValueError("Нужна ссылка на репозиторий GitHub")
+    owner, repo = match.groups()
+    data = await download(f"https://codeload.github.com/{owner}/{repo}/zip/{ref or 'HEAD'}",
+                          {"User-Agent": "gemini-chat"})
+    short = posixpath.basename(path.rstrip("/"))
+    result = parse(data, name or (short if short not in ("", ".") else repo), path, only)
+    if name:
+        result["name"] = name  # имя из каталога: по нему видно, что плагин уже стоит
+    result["source"] = f"{owner}/{repo}"
+    return result
+
+
 async def fetch_handler(request: Request):
     if not request.scope.get("app_session"):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
@@ -168,15 +281,15 @@ async def fetch_handler(request: Request):
             async for chunk in request.stream():
                 data += chunk
                 if len(data) > MAX_ZIP:
-                    raise ValueError("Архив больше 10 МБ")
+                    raise ValueError("Архив больше 30 МБ")
             return JSONResponse(parse(bytes(data), request.query_params.get("name", "plugin")))
-        match = GITHUB.match((await request.json()).get("url", ""))
-        if not match:
-            raise ValueError("Нужна ссылка на репозиторий GitHub")
-        owner, repo, ref, sub = match.groups()
-        url = f"https://codeload.github.com/{owner}/{repo}/zip/{ref or 'HEAD'}"
-        data = await download(url, {"User-Agent": "gemini-chat"})
-        return JSONResponse(parse(data, posixpath.basename(sub.rstrip("/")) if sub else repo, sub or ""))
+        body = await request.json()
+        url = str(body.get("url", ""))
+        tree = GITHUB.match(url)
+        if tree and tree[3]:  # ссылка вида /tree/ветка/папка
+            url, body["ref"], body["path"] = f"{tree[1]}/{tree[2]}", tree[3], tree[4] or ""
+        return JSONResponse(await fetch_repo(url, str(body.get("path") or ""), str(body.get("ref") or ""),
+                                             body.get("skills") or None, str(body.get("name") or "")))
     except Exception as exc:
         return failure(exc)
 
