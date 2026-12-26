@@ -1602,6 +1602,7 @@ async function reply(chatRef) {
     renderList(); updateSendButton(chat); save()
     if (chat === currentChat) {
       render()
+      if (!error) autoPreview(chat)
       if (error) {
         const box = el('div', { className: 'm error' })
         box.textContent = error
@@ -1612,6 +1613,13 @@ async function reply(chatRef) {
       chat.unread = true; renderList(); notify(chat)
     }
   }
+}
+
+function autoPreview(chat) {
+  const last = chat.messages[chat.messages.length - 1]
+  if (last?.role !== 'assistant' || typeof last.content !== 'string') return
+  const page = [...last.content.matchAll(/^```html[^\n]*\n((?:(?!^```)[\s\S])*?<\/html>)\s*^```/gim)].pop()
+  if (page) openEditor(page[1], 'html')
 }
 
 async function notify(chat) {
