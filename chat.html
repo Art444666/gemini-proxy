@@ -368,6 +368,17 @@ details[open]>:not(summary){animation:rise .22s ease-out}
 footer.composer{position:relative}
 #down{position:absolute;right:16px;bottom:calc(100% + 8px);width:40px;height:40px;padding:0;border-radius:50%;background:var(--bg-elev);border:1px solid var(--border-strong);box-shadow:0 6px 20px rgba(0,0,0,.4);z-index:20;animation:rise .2s}
 .chat-item{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#side-tools{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;border-top:1px solid var(--border);padding-top:8px}
+#side-tools button{margin:0;flex-direction:column;gap:2px;min-height:52px;padding:6px 2px;font-size:11px}
+#side-tools i{font-style:normal;font-size:18px;line-height:1.3}
+#reload.spin{animation:none}
+#reload.spin i{animation:spin .8s linear infinite}
+#plugins input{font-size:16px;min-height:44px}
+#plugins .line button{min-height:44px}
+#plugins small{color:var(--text-dim)}
+#plugins .line .grow{white-space:normal}
+#model-picker{margin-right:auto}
+@media(min-width:701px){#settings-pop,#export-menu{top:auto!important;bottom:12px;left:276px!important;right:auto!important}}
 </style>
 </head>
 <body>
@@ -379,6 +390,14 @@ footer.composer{position:relative}
   <input class="chat-search" id="chat-search" placeholder="Поиск по чатам…" autocomplete="off">
   <div id="list"></div>
   <input id="token" type="password" placeholder="Токен прокси" hidden>
+  <nav id="side-tools">
+    <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика"><i>✦</i>Память</button>
+    <button class="icon-btn" id="plugins-btn" title="Плагины Claude"><i>🧩</i>Плагины</button>
+    <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)"><i>⬇</i>Экспорт</button>
+    <button class="icon-btn" id="lock-btn" title="Заблокировать (Ctrl+L)"><i>🔒</i>Замок</button>
+    <button class="icon-btn" id="settings-btn" title="Настройки"><i>⚙</i>Настройки</button>
+    <button class="icon-btn" id="reload" title="Обновить модели"><i>⟳</i>Обновить</button>
+  </nav>
 </aside>
 <div id="shade"></div>
 <div class="app">
@@ -389,11 +408,6 @@ footer.composer{position:relative}
       <span class="reasoning-badge" hidden></span>
       <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
-    <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика">✦</button>
-    <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)">⬇</button>
-    <button class="icon-btn" id="lock-btn" title="Заблокировать (Ctrl+L)">🔒</button>
-    <button class="icon-btn" id="settings-btn" title="Настройки">⚙</button>
-    <button class="icon-btn" id="reload" title="Обновить модели">⟳</button>
   </header>
   <canvas id="bg"></canvas>
   <main id="log"></main>
@@ -479,6 +493,14 @@ footer.composer{position:relative}
 
 <div id="hub" class="overlay" hidden><div class="palette hub"><nav><button data-tab="memory">Память</button><button data-tab="prompts">Промпты</button><button data-tab="stats">Статистика</button></nav><div id="hub-body" style="display:contents"></div></div></div>
 <div id="editor" hidden><div class="line"><button id="ed-save">Скачать</button><button id="ed-close">Закрыть</button></div><textarea id="ed-code" spellcheck="false"></textarea><iframe id="ed-view" sandbox="allow-scripts"></iframe></div>
+
+<div id="plugins" class="overlay" hidden><div class="palette hub">
+  <b>Плагины Claude</b>
+  <input id="pl-url" placeholder="GitHub-репозиторий или URL MCP" autocomplete="off">
+  <input id="pl-token" type="password" placeholder="Токен MCP (если нужен)" autocomplete="off">
+  <div class="line"><button class="ui-btn grow" id="pl-add">Установить</button><button class="ui-btn" id="pl-zip">ZIP</button><input type="file" id="pl-file" accept=".zip" hidden></div>
+  <div id="pl-list"></div>
+</div></div>
 
 <div id="ask" class="overlay" hidden><div class="palette ask"></div></div>
 
@@ -1320,12 +1342,14 @@ async function ask(chat, sandbox, ctrl, streamId, from_) {
   let doneSeen = false
   const calls = []
   const web = $('web').checked
-  const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : [])]
+  const tools = [...(sandbox ? TOOLS : []), ...(web ? [SEARCH] : []), ...pluginTools()]
 
   const systemBase = (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '') + (store.get('memory') ? '\nЧто ты знаешь о пользователе:\n' + store.get('memory') : '')
   let system = systemBase + ' Сегодня ' + new Date().toISOString().slice(0, 10) + '.'
   if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
+
+  system += skillsPrompt()
 
   const body = { model: CURRENT_MODEL, stream: true, messages: [{ role: 'system', content: system }, ...chat.messages.map(clean)] }
   if (tools.length) body.tools = tools
@@ -1428,6 +1452,7 @@ async function askWithRetry(chat, sandbox, ctrl) {
 }
 
 async function run(name, args, ctrl) {
+  if (name === 'use_skill' || name.startsWith('mcp__')) return pluginRun(name, args, ctrl)
   const search = name === 'web_search'
   const r = await fetch(search ? '/search' : '/sandbox/run', {
     method: 'POST', signal: ctrl.signal,
@@ -1489,7 +1514,7 @@ async function reply(chatRef) {
         }
         try {
           const args = JSON.parse(call.function.arguments)
-          cmd = args.query || args.command || args.code || args.script || ''
+          cmd = args.query || args.command || args.code || args.script || name
           if (chat === currentChat) {
             const ce = document.querySelector('.tool-running .cmd')
             if (ce) ce.textContent = (name === 'web_search' ? 'Ищу: ' : 'Выполняю: ') + cmd.slice(0, 80)
@@ -1546,7 +1571,7 @@ async function send() {
   if (!chat) return
   if (chat.running) { if (chat.ctrl) chat.ctrl.abort(); return }
   if (busy) return
-  const text = $('text').value.trim()
+  const text = expandCommand($('text').value.trim())
   const attachments = currentAttachments.slice()
   if (!text && !attachments.length) return
   if ('Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission() } catch {} }
@@ -2098,7 +2123,7 @@ async function syncNow() {
   syncing = true
   try {
     const meta = readJSON('sync_meta', {})
-    for (const key of ['memory', 'prompts']) {
+    for (const key of ['memory', 'prompts', 'plugins']) {
       const value = store.get(key) || ''
       meta[key] ||= { v: '', t: 0 }
       if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
@@ -2129,7 +2154,7 @@ function applyRemote(data, meta) {
     seen.set(chat.id, signature(chat))
     changed = true
   }
-  for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  for (const key of ['memory', 'prompts', 'plugins']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
   store.set('sync_meta', JSON.stringify(meta))
   $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
   if (!changed) return
@@ -2243,6 +2268,7 @@ try {
   const shown = id => !document.getElementById(id).hidden
   const layers = [
     ['ask', () => closeSheet()],
+    ['plugins', () => { q('#plugins').hidden = true }],
     ['palette-overlay', () => closePalette()],
     ['hub', () => { q('#hub').hidden = true }],
     ['editor', () => q('#ed-close').click()],
@@ -2254,7 +2280,7 @@ try {
 
   document.body.append(Object.assign(document.createElement('div'), { id: 'veil' }))
 
-  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask']]) {
+  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask'], ['#plugins .palette', 'plugins']]) {
     const box = q(sheet), close = layers.find(l => l[0] === id)[1]
     const grip = Object.assign(document.createElement('div'), { className: 'grip', onclick: e => { e.stopPropagation(); close() } })
     box.prepend(grip)
@@ -2384,6 +2410,141 @@ try {
     count = log.children.length
     check()
   }).observe(log, { childList: true })
+}
+</script>
+<script>
+const pluginList = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }
+const mcpTokens = () => { try { return JSON.parse(store.get('mcp-auth')) || {} } catch { return {} } }
+const allSkills = () => pluginList().flatMap(p => p.skills)
+let mcpMap = new Map()
+
+function cleanSchema(s = {}) {
+  s = s.anyOf?.find(x => x.type !== 'null') || s
+  const type = [].concat(s.type || (s.properties ? 'object' : 'string')).find(t => t !== 'null')
+  const out = { type }
+  if (s.description) out.description = s.description
+  if (type === 'string' && s.enum) out.enum = s.enum.filter(v => typeof v === 'string')
+  if (type === 'array') out.items = cleanSchema(s.items)
+  if (type === 'object') {
+    out.properties = Object.fromEntries(Object.entries(s.properties || {}).map(([k, v]) => [k, cleanSchema(v)]))
+    const required = (s.required || []).filter(k => k in out.properties)
+    if (required.length) out.required = required
+  }
+  return out
+}
+
+function pluginTools() {
+  mcpMap = new Map()
+  const tools = []
+  for (const server of pluginList().flatMap(p => p.mcp)) for (const t of server.tools || []) {
+    const name = `mcp__${server.name}__${t.name}`.replace(/[^\w-]/g, '_').slice(0, 64)
+    if (mcpMap.has(name)) continue
+    mcpMap.set(name, { url: server.url, tool: t.name })
+    tools.push({ type: 'function', function: { name, description: (t.description || '').slice(0, 1000), parameters: cleanSchema(t.inputSchema) } })
+  }
+  if (allSkills().length) tools.push({ type: 'function', function: { name: 'use_skill', description: 'Load the instructions of a skill, or one of its bundled files.', parameters: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string' } }, required: ['name'] } } })
+  return tools
+}
+
+function skillsPrompt() {
+  const skills = allSkills()
+  if (!skills.length) return ''
+  return '\nДоступные навыки. Если задача подходит под описание, сначала вызови use_skill и следуй инструкции:\n' + skills.map(s => `- ${s.name}: ${s.description.slice(0, 500)}`).join('\n')
+}
+
+async function pluginApi(path, options) {
+  const r = await fetch(path, { method: 'POST', ...options })
+  const data = await r.json()
+  if (!r.ok) throw new Error(data.error?.message || data.error || r.status)
+  return data
+}
+const callMcp = (url, method, params, signal) => pluginApi('/plugins/mcp', { signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, method, params, token: mcpTokens()[url] }) })
+
+async function pluginRun(name, args, ctrl) {
+  if (name === 'use_skill') {
+    const skill = allSkills().find(s => s.name === args.name)
+    const text = skill && (args.file ? skill.files[args.file] : skill.body + (Object.keys(skill.files).length ? '\n\nФайлы навыка: ' + Object.keys(skill.files).join(', ') : ''))
+    return { ok: !!text, content: text || 'Навык или файл не найден' }
+  }
+  const target = mcpMap.get(name)
+  if (!target) return { ok: false, content: 'Инструмент не найден' }
+  const result = await callMcp(target.url, 'tools/call', { name: target.tool, arguments: args }, ctrl.signal)
+  const content = (result.content || []).map(c => c.text ?? `[${c.type}]`).join('\n')
+  return { ok: !result.isError, content: content.slice(0, 40000) }
+}
+
+function refreshCommands() {
+  for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) if (SLASH_COMMANDS[i].body) SLASH_COMMANDS.splice(i, 1)
+  for (const p of pluginList()) for (const c of p.commands) {
+    const cmd = SLASH_COMMANDS.some(x => x.cmd === '/' + c.name) ? `/${p.name}:${c.name}` : '/' + c.name
+    SLASH_COMMANDS.push({ cmd: cmd.replace(/\s+/g, '-'), desc: c.description || p.name, body: c.body })
+  }
+}
+function expandCommand(text) {
+  const match = text.match(/^(\/\S+)\s*([\s\S]*)$/)
+  const found = match && SLASH_COMMANDS.find(c => c.body && c.cmd === match[1])
+  if (!found) return text
+  return found.body.includes('$ARGUMENTS') ? found.body.replaceAll('$ARGUMENTS', () => match[2]) : `${found.body}\n\n${match[2]}`.trim()
+}
+
+{
+  const savePlugins = list => { store.set('plugins', JSON.stringify(list)); refreshCommands(); renderPlugins(); scheduleSync() }
+  function renderPlugins() {
+    $('pl-list').replaceChildren(...pluginList().map(p => {
+      const row = el('div', { className: 'line' })
+      const info = `навыки: ${p.skills.length} · команды: ${p.commands.length} · MCP-инструменты: ${p.mcp.reduce((n, m) => n + (m.tools?.length || 0), 0)}`
+      const name = el('span', { className: 'grow', textContent: p.name })
+      name.append(el('small', { textContent: ' ' + info }))
+      row.append(name, el('button', { textContent: '×', title: 'Удалить', onclick: async () => {
+        if (await sheet('Удалить плагин «' + p.name + '»?', ['Удалить']) === 0) savePlugins(pluginList().filter(x => x.name !== p.name))
+      } }))
+      return row
+    }))
+  }
+  async function install(load) {
+    $('pl-add').disabled = $('pl-zip').disabled = true
+    $('pl-add').textContent = 'Загрузка…'
+    try {
+      const plugin = await load()
+      const count = plugin.skills.length + plugin.commands.length + plugin.mcp.length
+      if (!count) return alert('Поддерживаемых компонентов не найдено. ' + plugin.skipped.join('; '))
+      const title = `«${plugin.name}»: навыков ${plugin.skills.length}, команд ${plugin.commands.length}, MCP ${plugin.mcp.length}. Ставь только то, чему доверяешь: плагин управляет поведением модели.`
+      if (await sheet(title, ['Установить']) !== 0) return
+      for (const server of plugin.mcp) {
+        try {
+          const token = $('pl-token').value.trim()
+          if (token && plugin.mcp.length === 1) store.set('mcp-auth', JSON.stringify({ ...mcpTokens(), [server.url]: token }))
+          server.tools = (await callMcp(server.url, 'tools/list', {})).tools
+        } catch (e) { alert(`MCP ${server.name}: ${e.message}`) }
+      }
+      const { skipped, ...saved } = plugin
+      savePlugins([...pluginList().filter(p => p.name !== saved.name), saved])
+      $('pl-url').value = $('pl-token').value = ''
+      alert(skipped.length ? 'Установлено. Пропущено: ' + skipped.join('; ') : 'Плагин установлен')
+    } catch (e) {
+      alert('Не удалось установить: ' + e.message)
+    } finally {
+      $('pl-add').disabled = $('pl-zip').disabled = false
+      $('pl-add').textContent = 'Установить'
+    }
+  }
+  $('pl-add').onclick = () => {
+    const url = $('pl-url').value.trim()
+    if (!url) return
+    install(() => url.startsWith('https://github.com/')
+      ? pluginApi('/plugins/fetch', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
+      : Promise.resolve({ name: new URL(url).hostname, skills: [], commands: [], mcp: [{ name: new URL(url).hostname.split('.')[0], url }], skipped: [] }))
+  }
+  $('pl-zip').onclick = () => $('pl-file').click()
+  $('pl-file').onchange = () => {
+    const file = $('pl-file').files[0]
+    if (file) install(() => pluginApi('/plugins/fetch?name=' + encodeURIComponent(file.name.replace(/\.zip$/i, '')), { headers: { 'Content-Type': 'application/zip' }, body: file }))
+    $('pl-file').value = ''
+  }
+  $('plugins-btn').onclick = () => { $('plugins').hidden = false; renderPlugins() }
+  $('plugins').onmousedown = e => { if (e.target === $('plugins')) $('plugins').hidden = true }
+  $('text').addEventListener('focus', refreshCommands)
+  refreshCommands()
 }
 </script>
 </body>

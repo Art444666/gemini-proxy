@@ -16,6 +16,7 @@ import pathlib
 import httpx
 from auth import API_TOKEN, AuthGate
 from sync_store import sync_handler
+from plugins import fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1394,6 +1395,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 app.add_api_route("/sync", sync_handler, methods=["POST"])
+app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
+app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])
