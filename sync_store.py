@@ -5,8 +5,11 @@ import os
 import pathlib
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from auth import SEAL_KEY
 
 TOKEN = os.environ.pop("GITHUB_DB_TOKEN", "").strip()
 REPO = os.getenv("GITHUB_DB_REPO", "").strip() or "Art444666/database"
@@ -15,6 +18,26 @@ FILE = pathlib.Path(os.environ["SYNC_FILE"]) if os.getenv("SYNC_FILE") else None
 MEMORY = {}  # без базы: файл в /tmp прочитала бы песочница
 MAX_BYTES = 20 * 1024 * 1024
 LOCK = asyncio.Lock()
+CIPHER = Fernet(base64.urlsafe_b64encode(SEAL_KEY))
+
+
+def seal(data):
+    """Токены в базе лежат только зашифрованными."""
+    if not data.get("secrets"):
+        return data
+    packed = CIPHER.encrypt(json.dumps(data["secrets"]).encode()).decode()
+    return {**data, "secrets": {"enc": packed}}
+
+
+def unseal(data):
+    box = data.get("secrets")
+    if not isinstance(box, dict) or "enc" not in box:
+        return data
+    try:
+        return {**data, "secrets": json.loads(CIPHER.decrypt(box["enc"].encode()))}
+    except (InvalidToken, ValueError, AttributeError):  # пароль сменили: токены ввести заново
+        print("[sync] токены плагинов не расшифрованы", flush=True)
+        return {**data, "secrets": {}}
 
 
 def number(value):
@@ -49,7 +72,8 @@ def merge(old, new):
     for name in ("memory", "prompts"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
         result[name] = b if isinstance(b, dict) and number(b.get("t")) > number(a.get("t")) else a
-    result["plugins"] = merge_plugins(old.get("plugins"), new.get("plugins"))
+    for name in ("plugins", "secrets"):  # по одному элементу: у каждого своё время
+        result[name] = merge_plugins(old.get(name), new.get(name))
     return result
 
 
@@ -69,11 +93,11 @@ async def update_github(incoming):
                     blob = await client.get(f"{API}/repos/{REPO}/git/blobs/{sha}")
                     blob.raise_for_status()
                     info = blob.json()
-                old = json.loads(base64.b64decode(info["content"]))
+                old = unseal(json.loads(base64.b64decode(info["content"])))
             result = merge(old, incoming)
             if result == old:  # без изменений не коммитим
                 return result
-            data = json.dumps(result, ensure_ascii=False).encode()
+            data = json.dumps(seal(result), ensure_ascii=False).encode()
             body = {"message": "sync", "content": base64.b64encode(data).decode()}
             if sha:
                 body["sha"] = sha
@@ -89,12 +113,12 @@ def update_file(incoming):
         MEMORY.update(merge(MEMORY, incoming))
         return dict(MEMORY)
     try:
-        old = json.loads(FILE.read_text("utf-8"))
+        old = unseal(json.loads(FILE.read_text("utf-8")))
     except (OSError, ValueError):
         old = {}
     result = merge(old, incoming)
     temp = FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
+    temp.write_text(json.dumps(seal(result), ensure_ascii=False), "utf-8")
     temp.replace(FILE)
     return result
 

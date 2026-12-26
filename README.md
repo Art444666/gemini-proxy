@@ -69,6 +69,16 @@ replaced with a summary made by the same model; at least `COMPACT_KEEP_MESSAGES`
 recent messages stay as they are. Summaries are cached in memory. If summarizing
 fails (for example HTTP 429), the full history is sent.
 
+## Web search
+
+`/search` queries DuckDuckGo, Mojeek, Bing, Wikipedia and Google News from the server
+(no API keys) and reads the top pages. A full URL as the query reads that page.
+
+## Plugin settings sync
+
+Plugins, their on/off and hook switches, and MCP tokens sync between devices. Tokens are
+encrypted in the database repo with a key derived from `APP_PASSWORD`.
+
 ## Sandbox files
 
 With `GITHUB_DB_TOKEN` set, files in the sandbox folder are saved to `sandbox.zip` in

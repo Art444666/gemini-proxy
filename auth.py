@@ -19,7 +19,10 @@ except (OSError, AttributeError):
 
 PASSWORD = os.environ.pop("APP_PASSWORD", "").strip()
 API_TOKEN = os.environ.pop("PROXY_AUTH_TOKEN", "").strip()
-SECRET = os.environ.pop("SESSION_SECRET", "").strip() or secrets.token_hex(32)
+SECRET = os.environ.pop("SESSION_SECRET", "").strip()
+# ключ для токенов плагинов в базе: должен быть одинаковым после перезапуска
+SEAL_KEY = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), (SECRET or "plugin-secrets").encode(), 200_000)
+SECRET = SECRET or secrets.token_hex(32)
 KEY = hmac.new(SECRET.encode(), PASSWORD.encode(), hashlib.sha256).digest()
 COOKIE = "session"
 IDLE = max(1, int(os.getenv("LOCK_MINUTES", "") or 15)) * 60  # блокировка после простоя

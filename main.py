@@ -19,6 +19,7 @@ from auth import API_TOKEN, AuthGate
 import sync_store
 import compact
 import sandbox_store
+import websearch
 from sync_store import sync_handler
 from plugins import catalog_handler, fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
@@ -151,7 +152,9 @@ async def lifespan(app: FastAPI):
           f"{'отключена, секреты видны через /proc' if SANDBOX_LEAK else 'включена'}", flush=True)
     if not sync_store.TOKEN:
         print("[sync] GITHUB_DB_TOKEN не задан: чаты не сохраняются после перезапуска")
+    check = asyncio.create_task(websearch.selfcheck())
     yield
+    check.cancel()
 
 
 app = FastAPI(title="gemini-openai-gateway", lifespan=lifespan)
@@ -933,43 +936,16 @@ async def web_search(request: Request):
     if not query:
         return error_response("query is required", 400)
 
-    model = gemini_model(os.getenv("SEARCH_MODEL", ""))
-    url = f"{GEMINI_NATIVE_BASE}/models/{model}:generateContent"
-    today = time.strftime("%Y-%m-%d", time.gmtime())
-    prompt = f"Today is {today}. Search the web and report newest reliable facts with dates. Query: {query}"
-    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "tools": [{"google_search": {}}]}
-    status, message = 503, "no keys available"
-
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        for key in gemini_pool.order():
-            try:
-                resp = await client.post(url, json=payload, headers={"x-goog-api-key": key})
-            except httpx.HTTPError as exc:
-                status, message = 502, f"upstream connection failed: {exc.__class__.__name__}"
-                continue
-            if resp.status_code >= 400:
-                status, message = resp.status_code, extract_error(resp.text, resp.status_code)
-                if is_bad_key(resp.status_code, resp.text) or resp.status_code >= 500:
-                    continue
-                break
-            try:
-                data = resp.json()
-            except Exception:
-                status, message = 502, "upstream returned non-JSON"
-                continue
-            candidate = (data.get("candidates") or [{}])[0] or {}
-            parts = (candidate.get("content") or {}).get("parts") or []
-            meta = candidate.get("groundingMetadata") or {}
-            sources = [c["web"] for c in (meta.get("groundingChunks") or []) if isinstance(c, dict) and c.get("web")]
-            return {
-                "answer": "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")),
-                "queries": meta.get("webSearchQueries") or [],
-                "sources": [
-                    {"title": s.get("title") or "источник", "url": s.get("uri")}
-                    for s in sources if isinstance(s, dict)
-                ],
-            }
-    return error_response(message, status, "api_error", "search_error")
+    try:
+        if query.startswith(("https://", "http://")) and " " not in query:
+            result = await websearch.read_url(query)
+        else:
+            result = await websearch.search(query[:400])
+    except Exception as exc:
+        return error_response(f"Поиск не удался: {exc.__class__.__name__}", 502, "api_error", "search_error")
+    if not result["answer"]:
+        return error_response("Поисковики ничего не вернули.", 502, "api_error", "search_error")
+    return JSONResponse(result)
 
 
 def _truncate_output(output: str) -> str:
