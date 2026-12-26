@@ -214,7 +214,10 @@ def entry(item, market):
         return None
     if not REPO.match(str(url)):
         return None
-    return {"name": str(item.get("name", "")), "description": str(item.get("description", ""))[:300],
+    author, home = item.get("author"), str(item.get("homepage", ""))
+    return {"name": str(item.get("name", "")), "description": str(item.get("description", ""))[:2000],
+            "author": str(author.get("name", "")) if isinstance(author, dict) else "",
+            "homepage": home if home.startswith("https://") else "",
             "category": str(item.get("category", "")), "market": market, "url": url, "path": path, "ref": ref,
             "skills": item.get("skills") if isinstance(item.get("skills"), list) else []}
 
