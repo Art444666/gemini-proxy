@@ -18,6 +18,7 @@ import httpx
 from auth import API_TOKEN, AuthGate
 import sync_store
 import compact
+import sandbox_store
 from sync_store import sync_handler
 from plugins import catalog_handler, fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
@@ -1016,7 +1017,7 @@ def _collect_new_files(snap_before):
                 continue
             for f in p.rglob("*"):
                 try:
-                    if not f.is_file():
+                    if f.is_symlink() or not f.is_file():
                         continue
                     sp = str(f)
                     mt = f.stat().st_mtime
@@ -1025,8 +1026,9 @@ def _collect_new_files(snap_before):
                     size = f.stat().st_size
                     if size == 0 or size > MAX_INLINE_FILE_BYTES:
                         continue
-                    with open(f, "rb") as fh:
-                        data = fh.read()
+                    data = sandbox_store.read_file(sp, d, MAX_INLINE_FILE_BYTES)
+                    if data is None:
+                        continue
                     fid = uuid.uuid4().hex
                     store_file(fid, {
                         "filename": f.name,
@@ -1114,6 +1116,7 @@ async def sandbox_run(request: Request):
         return error_response("Provide 'command' or 'code'.", 400, "invalid_request_error", "no_code")
 
     os.makedirs(SANDBOX_CWD, exist_ok=True)
+    await sandbox_store.store.restore(SANDBOX_CWD)
     loop = asyncio.get_event_loop()
     snap = _snapshot_dirs()
     try:
@@ -1131,6 +1134,7 @@ async def sandbox_run(request: Request):
         success, output, exit_code = False, f"Timed out after {SANDBOX_TIMEOUT}s", 124
 
     files = _collect_new_files(snap)
+    await sandbox_store.store.save(SANDBOX_CWD)
     return JSONResponse({
         "success": success, "code": exit_code,
         "output": output or "Executed successfully with no output.",

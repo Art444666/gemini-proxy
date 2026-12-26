@@ -69,6 +69,17 @@ replaced with a summary made by the same model; at least `COMPACT_KEEP_MESSAGES`
 recent messages stay as they are. Summaries are cached in memory. If summarizing
 fails (for example HTTP 429), the full history is sent.
 
+## Sandbox files
+
+With `GITHUB_DB_TOKEN` set, files in the sandbox folder are saved to `sandbox.zip` in
+the database repo and restored after a restart. Limits: 5 MB per file, 20 MB in total,
+8 MB archived. `node_modules`, virtualenvs and caches are not saved.
+
+## Plugin hooks
+
+`command` hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse` and `PostToolUse`
+run in the sandbox. They are off until enabled per plugin. dsh plugin code does not run.
+
 ## Tests
 
 ```powershell
