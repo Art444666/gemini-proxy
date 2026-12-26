@@ -377,6 +377,12 @@ footer.composer{position:relative}
 #plugins .line button{min-height:44px}
 #plugins small{color:var(--text-dim)}
 #plugins .line .grow{white-space:normal}
+#plugins .pl-row{display:flex;gap:6px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--border)}
+#plugins .pl-row>div{flex:1;min-width:0;overflow-wrap:anywhere}
+#plugins .pl-row small{display:block}
+#plugins .pl-row button{min-height:40px;min-width:40px}
+#pl-list,#pl-found{max-height:45dvh;overflow:auto}
+#pl-tab-mine[aria-pressed=true],#pl-tab-cat[aria-pressed=true]{border-color:var(--border-strong);font-weight:600}
 #model-picker{margin-right:auto}
 @media(min-width:701px){#settings-pop,#export-menu{top:auto!important;bottom:12px;left:276px!important;right:auto!important}}
 </style>
@@ -495,11 +501,16 @@ footer.composer{position:relative}
 <div id="editor" hidden><div class="line"><button id="ed-save">Скачать</button><button id="ed-close">Закрыть</button></div><textarea id="ed-code" spellcheck="false"></textarea><iframe id="ed-view" sandbox="allow-scripts"></iframe></div>
 
 <div id="plugins" class="overlay" hidden><div class="palette hub">
-  <b>Плагины Claude</b>
-  <input id="pl-url" placeholder="GitHub-репозиторий или URL MCP" autocomplete="off">
+  <b>Плагины</b>
+  <div class="line"><button class="ui-btn grow" id="pl-tab-mine">Мои</button><button class="ui-btn grow" id="pl-tab-cat">Каталог</button></div>
+  <div id="pl-mine"><div id="pl-list"></div></div>
+  <div id="pl-catalog" hidden>
+    <input id="pl-search" placeholder="Поиск: github, design, pdf…" autocomplete="off">
+    <div id="pl-found"></div>
+  </div>
+  <input id="pl-url" placeholder="Свой плагин или каталог: ссылка GitHub, URL MCP" autocomplete="off">
   <input id="pl-token" type="password" placeholder="Токен MCP (если нужен)" autocomplete="off">
   <div class="line"><button class="ui-btn grow" id="pl-add">Установить</button><button class="ui-btn" id="pl-zip">ZIP</button><input type="file" id="pl-file" accept=".zip" hidden></div>
-  <div id="pl-list"></div>
 </div></div>
 
 <div id="ask" class="overlay" hidden><div class="palette ask"></div></div>
@@ -2126,21 +2137,22 @@ async function syncNow() {
   syncing = true
   try {
     const meta = readJSON('sync_meta', {})
-    for (const key of ['memory', 'prompts', 'plugins']) {
+    const plugins = store.get('plugins') || ''
+    for (const key of ['memory', 'prompts']) {
       const value = store.get(key) || ''
       meta[key] ||= { v: '', t: 0 }
       if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
     }
     const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
-    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chats: local, deleted, ...meta }) })
+    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chats: local, deleted, ...meta, plugins: { v: plugins, t: 0 } }) })
     if (!response.ok) throw new Error(response.status)
-    applyRemote(await response.json(), meta)
+    applyRemote(await response.json(), meta, plugins)
   } catch (error) {
     $('sync-state').textContent = 'Синхронизация: ошибка ' + error.message
   } finally { syncing = false }
 }
 
-function applyRemote(data, meta) {
+function applyRemote(data, meta, plugins) {
   let changed = false
   if (!data.durable && !window.dbWarned) { window.dbWarned = true; alert('База не подключена: чаты хранятся только на этом устройстве') }
   Object.assign(deleted, data.deleted)
@@ -2158,7 +2170,9 @@ function applyRemote(data, meta) {
     seen.set(chat.id, signature(chat))
     changed = true
   }
-  for (const key of ['memory', 'prompts', 'plugins']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  delete meta.plugins
+  if ((store.get('plugins') || '') === plugins && data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.() }
   store.set('sync_meta', JSON.stringify(meta))
   $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
   if (!changed) return
@@ -2417,9 +2431,11 @@ try {
 }
 </script>
 <script>
-const pluginList = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }
+const allPlugins = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }
+const pluginList = () => allPlugins().filter(p => !p.removed)
+const activePlugins = () => pluginList().filter(p => !p.off)
 const mcpTokens = () => { try { return JSON.parse(store.get('mcp-auth')) || {} } catch { return {} } }
-const allSkills = () => pluginList().flatMap(p => p.skills)
+const allSkills = () => activePlugins().flatMap(p => p.skills)
 let mcpMap = new Map()
 
 function cleanSchema(s = {}) {
@@ -2440,7 +2456,7 @@ function cleanSchema(s = {}) {
 function pluginTools() {
   mcpMap = new Map()
   const tools = []
-  for (const server of pluginList().flatMap(p => p.mcp)) for (const t of server.tools || []) {
+  for (const server of activePlugins().flatMap(p => p.mcp)) for (const t of server.tools || []) {
     const name = `mcp__${server.name}__${t.name}`.replace(/[^\w-]/g, '_').slice(0, 64)
     if (mcpMap.has(name)) continue
     mcpMap.set(name, { url: server.url, tool: t.name })
@@ -2479,7 +2495,7 @@ async function pluginRun(name, args, ctrl) {
 
 function refreshCommands() {
   for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) if (SLASH_COMMANDS[i].body) SLASH_COMMANDS.splice(i, 1)
-  for (const p of pluginList()) for (const c of p.commands) {
+  for (const p of activePlugins()) for (const c of p.commands) {
     const cmd = SLASH_COMMANDS.some(x => x.cmd === '/' + c.name) ? `/${p.name}:${c.name}` : '/' + c.name
     SLASH_COMMANDS.push({ cmd: cmd.replace(/\s+/g, '-'), desc: c.description || p.name, body: c.body })
   }
@@ -2492,19 +2508,69 @@ function expandCommand(text) {
 }
 
 {
-  const savePlugins = list => { store.set('plugins', JSON.stringify(list)); refreshCommands(); renderPlugins(); scheduleSync() }
-  function renderPlugins() {
-    $('pl-list').replaceChildren(...pluginList().map(p => {
-      const row = el('div', { className: 'line' })
-      const info = `навыки: ${p.skills.length} · команды: ${p.commands.length} · MCP-инструменты: ${p.mcp.reduce((n, m) => n + (m.tools?.length || 0), 0)}`
-      const name = el('span', { className: 'grow', textContent: p.name })
-      name.append(el('small', { textContent: ' ' + info }))
-      row.append(name, el('button', { textContent: '×', title: 'Удалить', onclick: async () => {
-        if (await sheet('Удалить плагин «' + p.name + '»?', ['Удалить']) === 0) savePlugins(pluginList().filter(x => x.name !== p.name))
-      } }))
-      return row
-    }))
+  // каждый плагин несёт свой t, удаление оставляет пометку: так устройства не затирают друг друга
+  function putPlugin(plugin) {
+    const json = JSON.stringify([...allPlugins().filter(p => p.name !== plugin.name), { ...plugin, t: Date.now() }])
+    store.set('plugins', json)
+    if (store.get('plugins') !== json) return alert('Память браузера переполнена: удали ненужные плагины или чаты')
+    refreshCommands(); renderPlugins(); scheduleSync()
   }
+  const button = (text, title, onclick) => el('button', { className: 'ui-btn', textContent: text, title, onclick })
+  function row(title, text, ...buttons) {
+    const box = el('div', { className: 'pl-row' }), info = el('div', {})
+    info.append(el('b', { textContent: title }), el('small', { textContent: text }))
+    box.append(info, ...buttons)
+    return box
+  }
+  function renderPlugins() {
+    const list = pluginList().sort((a, b) => a.name.localeCompare(b.name))
+    $('pl-tab-mine').textContent = `Мои (${list.length})`
+    $('pl-list').replaceChildren(...list.map(p => {
+      const skills = p.skills.map(s => s.name), commands = p.commands.map(c => '/' + c.name)
+      const tools = p.mcp.flatMap(m => (m.tools || []).map(t => t.name))
+      const item = row((p.off ? '⏸ ' : '') + p.name, `${p.description || p.source || ''} · навыки: ${skills.length} · команды: ${commands.length} · MCP: ${tools.length}`,
+        button(p.off ? '▶' : '⏸', p.off ? 'Включить' : 'Выключить', () => putPlugin({ ...p, off: !p.off })),
+        button('×', 'Удалить', async () => {
+          if (await sheet('Удалить плагин «' + p.name + '»?', ['Удалить']) === 0) putPlugin({ name: p.name, removed: true })
+        }))
+      const more = el('details', {})
+      more.append(el('summary', { textContent: 'Что внутри' }), el('small', { textContent: [...skills, ...commands, ...tools].join(', ') || 'пусто' }))
+      item.firstChild.append(more)
+      return item
+    }))
+    if (!list.length) $('pl-list').append(el('small', { textContent: 'Пока ничего не установлено. Открой «Каталог».' }))
+    renderCatalog()
+  }
+  let catalog = null, market = ''
+  function renderCatalog() {
+    if (!catalog) return
+    const query = $('pl-search').value.trim().toLowerCase(), have = new Set(pluginList().map(p => p.name))
+    const found = catalog.filter(x => `${x.name} ${x.description} ${x.category}`.toLowerCase().includes(query))
+    const rank = x => x.name === query ? 0 : x.name.includes(query) ? 1 : 2
+    if (query) found.sort((a, b) => rank(a) - rank(b))
+    $('pl-found').replaceChildren(...found.slice(0, 40).map(x => {
+      const add = button(have.has(x.name) ? '✓' : '+', 'Установить', () => install(() => pluginApi('/plugins/fetch', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(x) })))
+      add.disabled = have.has(x.name)
+      return row(x.name, `${x.description} · ${x.market}`, add)
+    }))
+    $('pl-found').append(el('small', { textContent: found.length > 40 ? `Показано 40 из ${found.length}, уточни поиск` : `Найдено: ${found.length}` }))
+  }
+  async function openCatalog(repo = '') {
+    tab(true)
+    if (catalog && repo === market) return renderCatalog()
+    $('pl-found').textContent = 'Загрузка…'
+    const data = await pluginApi('/plugins/catalog', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ market: repo }) })
+    catalog = data.plugins; market = repo
+    renderCatalog()
+  }
+  function tab(isCatalog) {
+    $('pl-catalog').hidden = !isCatalog; $('pl-mine').hidden = isCatalog
+    $('pl-tab-cat').setAttribute('aria-pressed', isCatalog); $('pl-tab-mine').setAttribute('aria-pressed', !isCatalog)
+  }
+  $('pl-tab-mine').onclick = () => { tab(false); renderPlugins() }
+  $('pl-tab-cat').onclick = () => openCatalog().catch(e => { $('pl-found').textContent = 'Не удалось загрузить: ' + e.message })
+  $('pl-search').oninput = renderCatalog
+  window.pluginsChanged = () => { refreshCommands(); if (!$('plugins').hidden) renderPlugins() }
   async function install(load) {
     $('pl-add').disabled = $('pl-zip').disabled = true
     $('pl-add').textContent = 'Загрузка…'
@@ -2522,7 +2588,7 @@ function expandCommand(text) {
         } catch (e) { alert(`MCP ${server.name}: ${e.message}`) }
       }
       const { skipped, ...saved } = plugin
-      savePlugins([...pluginList().filter(p => p.name !== saved.name), saved])
+      putPlugin(saved)
       $('pl-url').value = $('pl-token').value = ''
       alert(skipped.length ? 'Установлено. Пропущено: ' + skipped.join('; ') : 'Плагин установлен')
     } catch (e) {
@@ -2532,11 +2598,15 @@ function expandCommand(text) {
       $('pl-add').textContent = 'Установить'
     }
   }
-  $('pl-add').onclick = () => {
+  $('pl-add').onclick = async () => {
     const url = $('pl-url').value.trim()
     if (!url) return
-    install(() => url.startsWith('https://github.com/')
-      ? pluginApi('/plugins/fetch', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
+    const repo = url.match(/^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/)
+    if (repo) {  // репозиторий с marketplace.json открываем как каталог
+      try { return await openCatalog(repo[1]) } catch { tab(false) }
+    }
+    install(() => repo || url.startsWith('https://github.com/')
+      ? pluginApi('/plugins/fetch', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: repo ? repo[1] : url }) })
       : Promise.resolve({ name: new URL(url).hostname, skills: [], commands: [], mcp: [{ name: new URL(url).hostname.split('.')[0], url }], skipped: [] }))
   }
   $('pl-zip').onclick = () => $('pl-file').click()
@@ -2545,7 +2615,7 @@ function expandCommand(text) {
     if (file) install(() => pluginApi('/plugins/fetch?name=' + encodeURIComponent(file.name.replace(/\.zip$/i, '')), { headers: { 'Content-Type': 'application/zip' }, body: file }))
     $('pl-file').value = ''
   }
-  $('plugins-btn').onclick = () => { $('plugins').hidden = false; renderPlugins() }
+  $('plugins-btn').onclick = () => { $('plugins').hidden = false; tab(false); renderPlugins(); syncNow() }
   $('plugins').onmousedown = e => { if (e.target === $('plugins')) $('plugins').hidden = true }
   $('text').addEventListener('focus', refreshCommands)
   refreshCommands()

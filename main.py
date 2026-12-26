@@ -8,6 +8,7 @@ import uuid
 import signal
 from urllib.parse import quote
 import asyncio
+import ctypes
 import random
 import sys
 import subprocess
@@ -17,7 +18,7 @@ import httpx
 from auth import API_TOKEN, AuthGate
 import sync_store
 from sync_store import sync_handler
-from plugins import fetch_handler, mcp_handler
+from plugins import catalog_handler, fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -103,6 +104,28 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
                 b"GEMINI_API_KEYS", b"GEMINI_API_KEY")
 SANDBOX_LEAK = False
+
+
+def _landlock():
+    """Домен Landlock: команды песочницы не могут читать /proc и память чужих процессов."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # достаточно любого правила (MAKE_BLOCK): запрет ptrace домен получает всегда
+        attr = ctypes.c_uint64(1 << 11)
+        ruleset = libc.syscall(444, ctypes.byref(attr), ctypes.c_size_t(8), 0)
+    except (OSError, AttributeError):
+        return None
+    if ruleset < 0:
+        return None
+
+    def apply():
+        if libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
+            raise OSError("landlock")
+
+    return apply
+
+
+ISOLATE = _landlock()
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html"), "rb") as page_file:
     CHAT_PAGE = page_file.read()  # читаем один раз: песочница не подменит страницу на диске
 
@@ -111,7 +134,7 @@ def secrets_visible() -> bool:
     """Читает /proc так же, как это сделала бы команда из песочницы."""
     try:
         seen = subprocess.run(["sh", "-c", "cat /proc/[0-9]*/environ 2>/dev/null"], capture_output=True,
-                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=10).stdout
+                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=10, preexec_fn=ISOLATE).stdout
     except (OSError, subprocess.SubprocessError):
         return False
     return any(name in SECRET_NAMES and value for name, _, value in (e.partition(b"=") for e in seen.split(b"\0")))
@@ -122,8 +145,8 @@ async def lifespan(app: FastAPI):
     global SANDBOX_LEAK
     gemini_pool.refresh()
     SANDBOX_LEAK = secrets_visible()
-    if SANDBOX_LEAK:
-        print("[security] песочница отключена: секреты видны через /proc")
+    print(f"[security] изоляция Landlock: {'да' if ISOLATE else 'нет'}, песочница: "
+          f"{'отключена, секреты видны через /proc' if SANDBOX_LEAK else 'включена'}", flush=True)
     if not sync_store.TOKEN:
         print("[sync] GITHUB_DB_TOKEN не задан: чаты не сохраняются после перезапуска")
     yield
@@ -1029,7 +1052,7 @@ def _run_process(argv, timeout: int):
     try:
         with tempfile.TemporaryFile() as log:
             proc = subprocess.Popen(argv, cwd=SANDBOX_CWD, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=log, start_new_session=True)
+                                    stdout=log, stderr=log, start_new_session=True, preexec_fn=ISOLATE)
             try:
                 code = proc.wait(timeout)
             except subprocess.TimeoutExpired:
@@ -1420,6 +1443,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 app.add_api_route("/sync", sync_handler, methods=["POST"])
+app.add_api_route("/plugins/catalog", catalog_handler, methods=["POST"])
 app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
 app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
