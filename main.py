@@ -18,6 +18,7 @@ import httpx
 from auth import API_TOKEN, AuthGate
 import sync_store
 import compact
+from assistant import assistant_handler, tts_handler
 import sandbox_store
 import share
 import websearch
@@ -106,7 +107,7 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
-                b"GEMINI_API_KEYS", b"GEMINI_API_KEY")
+                b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY")
 SANDBOX_LEAK = False
 
 
@@ -1442,6 +1443,8 @@ app.add_api_route("/sync", sync_handler, methods=["POST"])
 app.add_api_route("/plugins/catalog", catalog_handler, methods=["POST"])
 app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
 app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
+app.add_api_route("/assistant", assistant_handler, methods=["POST"])
+app.add_api_route("/tts", tts_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])

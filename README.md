@@ -79,6 +79,19 @@ fails (for example HTTP 429), the full history is sent.
 Plugins, their on/off and hook switches, and MCP tokens sync between devices. Tokens are
 encrypted in the database repo with a key derived from `APP_PASSWORD`.
 
+## Assistant plugins
+
+Mail, Telegram and GitHub are built-in example plugins, off by default. Fill them in under
+Settings → Помощник. Sending and changing anything asks for confirmation in the browser.
+Mail is read over IMAP with an app password. Render's free plan blocks SMTP ports, so
+sending goes through your own Google Apps Script web app (the code is in the settings).
+
+## Voice mode
+
+The 🎧 button starts a conversation: the browser's speech recognition (Google in Chrome)
+listens, Fish Audio (`/tts`) speaks. Set the key in Settings → Голос or `FISH_API_KEY`;
+`FISH_MODEL` defaults to `s2.1-pro-free`.
+
 ## Sandbox files
 
 With `GITHUB_DB_TOKEN` set, files in the sandbox folder are saved to `sandbox.zip` in
