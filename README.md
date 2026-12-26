@@ -38,8 +38,7 @@ Point the Gemini CLI at the proxy:
 ## Anthropic Messages API (Claude Code bridge)
 
 `anthropic_compat.py` exposes Anthropic-compatible endpoints backed by the same
-OpenAI-style gateway, so Anthropic clients can run on Gemini/Groq/TokenHarbor
-credits:
+OpenAI-style gateway, so Anthropic clients can run on Gemini:
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -55,6 +54,36 @@ Model mapping: `claude*` ids are rewritten to `ANTHROPIC_DEFAULT_MODEL`
 $env:ANTHROPIC_BASE_URL="https://gemini-proxy-bssr.onrender.com"
 $env:ANTHROPIC_AUTH_TOKEN=$env:PROXY_AUTH_TOKEN
 claude -p "say hi"
+```
+
+## Web chat
+
+The built-in chat page offers model selection, a sandbox (`run_bash`), web search,
+plugins, cross-device sync (`GITHUB_DB_TOKEN`, `GITHUB_DB_REPO`) and password or
+fingerprint login.
+
+## History compaction
+
+When a chat has more than `COMPACT_MAX_MESSAGES` (40) messages, the older part is
+replaced with a summary made by the same model; at least `COMPACT_KEEP_MESSAGES` (20)
+recent messages stay as they are. Summaries are cached in memory. If summarizing
+fails (for example HTTP 429), the full history is sent.
+
+## Sandbox files
+
+With `GITHUB_DB_TOKEN` set, files in the sandbox folder are saved to `sandbox.zip` in
+the database repo and restored after a restart. Limits: 5 MB per file, 20 MB in total,
+8 MB archived. `node_modules`, virtualenvs and caches are not saved.
+
+## Plugin hooks
+
+`command` hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse` and `PostToolUse`
+run in the sandbox. They are off until enabled per plugin. dsh plugin code does not run.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -t .
 ```
 
 ## Health

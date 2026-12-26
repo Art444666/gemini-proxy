@@ -21,6 +21,7 @@ REPO = re.compile(r"^(?:https://github\.com/|git@github\.com:)?([\w-][\w.-]*)/([
 CACHE = {}
 MAX_FILE = 100 * 1024
 MAX_TOTAL = 600 * 1024
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 GITHUB = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/tree/([\w.-]+)(?:/(.*?))?)?/?$")
 
 
@@ -50,7 +51,7 @@ def parse(data, fallback, sub="", only=None):
     if only:
         wanted = tuple(p.removeprefix("./").strip("/") + "/" for p in only)
         infos = {n: i for n, i in infos.items() if n.startswith(wanted)}
-    result = {"name": fallback, "description": "", "skills": [], "commands": [], "mcp": [], "skipped": []}
+    result = {"name": fallback, "description": "", "skills": [], "commands": [], "mcp": [], "hooks": [], "hookFiles": {}, "skipped": []}
     total = 0
 
     def read(name):
@@ -75,6 +76,19 @@ def parse(data, fallback, sub="", only=None):
                 result["mcp"].append({"name": key, "url": url})
             else:
                 result["skipped"].append(f"MCP {key}: нужен локальный запуск, SSE или переменные окружения")
+
+    def add_hooks(config):
+        events = config.get("hooks", config) if isinstance(config, dict) else {}
+        for event, groups in events.items() if isinstance(events, dict) else []:
+            for group in groups if isinstance(groups, list) else []:
+                for hook in (group.get("hooks") or []) if isinstance(group, dict) else []:
+                    if event not in HOOK_EVENTS or not isinstance(hook, dict) or hook.get("type") != "command":
+                        result["skipped"].append(f"хук {event}: такой вид не поддерживается")
+                        continue
+                    item = {"event": event, "matcher": str(group.get("matcher") or ""),
+                            "command": str(hook.get("command") or "")}
+                    if item["command"] and item not in result["hooks"] and len(result["hooks"]) < 20:
+                        result["hooks"].append(item)
 
     skill_dirs = []
     for name in sorted(infos):
@@ -115,10 +129,12 @@ def parse(data, fallback, sub="", only=None):
                     result["name"] = config.get("name") or result["name"]
                     result["description"] = str(config.get("description", ""))[:500]
                     add_mcp(config.get("mcpServers"))
+                    if isinstance(config.get("hooks"), dict):
+                        add_hooks(config["hooks"])
                 else:
                     add_mcp(config.get("mcpServers", config))
-            elif "hooks" in parts[:-1]:
-                result["skipped"].append(f"{name}: хуки не поддерживаются")
+            elif name == "hooks/hooks.json":
+                add_hooks(json.loads(read(name) or "{}"))
             elif base == "package.json" and '"dsh"' in (read(name) or ""):
                 result["skipped"].append("код плагина dsh не запускается в веб-чате, взят только текст")
         except (ValueError, AttributeError, TypeError):
@@ -130,7 +146,13 @@ def parse(data, fallback, sub="", only=None):
                 text = read(n)
                 if text is not None:
                     skill["files"][n[len(root):]] = text
-    result["skipped"] = result["skipped"][:8]
+    if result["hooks"]:  # скрипты, которые вызывают хуки
+        for n in sorted(infos):
+            if n.startswith(("hooks/", "scripts/")) and n != "hooks/hooks.json":
+                text = read(n)
+                if text is not None:
+                    result["hookFiles"][n] = text
+    result["skipped"] = list(dict.fromkeys(result["skipped"]))[:8]
     return result
 
 

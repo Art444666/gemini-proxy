@@ -1386,7 +1386,7 @@ async function ask(chat, sandbox, ctrl, streamId, from_) {
   if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
 
-  system += skillsPrompt()
+  system += skillsPrompt() + (chat.hookText || '')
 
   const body = { model: CURRENT_MODEL, stream: true, messages: [{ role: 'system', content: system }, ...chat.messages.map(clean)] }
   if (tools.length) body.tools = tools
@@ -1521,6 +1521,15 @@ async function reply(chatRef) {
   let error = ''
 
   try {
+    chat.hookText = ''
+    if (sandbox && activePlugins().some(p => p.hooksOn)) {
+      chat.sessionHook ??= (await runHooks('SessionStart', { source: 'startup' }, ctrl.signal)).context
+      const last = [...chat.messages].reverse().find(m => m.role === 'user')
+      const prompt = typeof last?.content === 'string' ? last.content : (last?.content || []).map(x => x.text || '').join(' ')
+      const submit = await runHooks('UserPromptSubmit', { prompt }, ctrl.signal)
+      if (submit.blocked) { error = 'Заблокировано хуком: ' + submit.blocked; return }
+      chat.hookText = chat.sessionHook + submit.context
+    }
     for (let step = 0; step < 15 && !ctrl.signal.aborted; step++) {
       chat.live = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
       paintLive(chat)
@@ -1556,7 +1565,18 @@ async function reply(chatRef) {
             const ce = document.querySelector('.tool-running .cmd')
             if (ce) ce.textContent = (name === 'web_search' ? 'Ищу: ' : 'Выполняю: ') + cmd.slice(0, 80)
           }
-          result2 = await run(name, args, ctrl)
+          const hooked = sandbox && name === 'run_bash'
+          const info = { tool_name: 'Bash', tool_input: { command: args.command } }
+          const pre = hooked ? await runHooks('PreToolUse', info, ctrl.signal) : null
+          if (pre?.blocked) result2 = { ok: false, content: 'Заблокировано хуком: ' + pre.blocked }
+          else {
+            result2 = await run(name, args, ctrl)
+            if (hooked) {
+              const post = await runHooks('PostToolUse', { ...info, tool_response: result2.content.slice(0, 8000) }, ctrl.signal)
+              const note = post.blocked || post.context.trim()
+              if (note) result2.content += '\nХук: ' + note
+            }
+          }
         } catch (e) {
           result2 = { ok: false, content: 'Ошибка: ' + (e.name === 'AbortError' ? 'остановлено' : e.message) }
         }
@@ -2504,6 +2524,54 @@ async function pluginApi(path, options) {
 }
 const callMcp = (url, method, params, signal) => pluginApi('/plugins/mcp', { signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, method, params, token: mcpTokens()[url] }) })
 
+const hookPython = data => `import base64,json,os,pathlib,re,subprocess,sys
+d=json.loads(base64.b64decode("${data}"))
+root=(pathlib.Path("/tmp/plugin-hooks")/(re.sub(r"\\W","_",d["name"]) or "plugin")).resolve()
+root.mkdir(parents=True,exist_ok=True)
+for n,t in d["files"].items():
+    p=(root/n).resolve()
+    if root in p.parents:
+        p.parent.mkdir(parents=True,exist_ok=True); p.write_text(t,"utf-8"); p.chmod(0o755)
+env=dict(os.environ,CLAUDE_PLUGIN_ROOT=str(root),CLAUDE_PROJECT_DIR=os.getcwd())
+r=subprocess.run(["bash","-c",d["command"]],input=json.dumps(d["input"]),text=True,capture_output=True,env=env,timeout=20)
+sys.stdout.write(r.stderr if r.returncode==2 else r.stdout)
+sys.exit(r.returncode)`
+
+function hookMatches(matcher, tool) {
+  if (!matcher || matcher === '*' || !tool) return true
+  try { return new RegExp('^(?:' + matcher + ')$').test(tool) } catch { return false }
+}
+
+// хуки работают только у плагинов, где их включили кнопкой, и только в песочнице
+async function runHooks(event, input, signal) {
+  const out = { blocked: '', context: '' }
+  for (const p of activePlugins().filter(p => p.hooksOn)) for (const h of p.hooks || []) {
+    if (h.event !== event || !hookMatches(h.matcher, input.tool_name)) continue
+    const json = JSON.stringify({ name: p.name, command: h.command, files: p.hookFiles || {}, input: { hook_event_name: event, ...input } })
+    const data = btoa(Array.from(new TextEncoder().encode(json), b => String.fromCharCode(b)).join(''))
+    let d
+    try {
+      d = await (await fetch('/sandbox/run', { method: 'POST', signal, headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ code: hookPython(data) }) })).json()
+    } catch {
+      if (signal.aborted) return out
+      continue
+    }
+    if (d.error) continue
+    const text = d.output === 'Executed successfully with no output.' ? '' : String(d.output || '').trim()
+    let answer = null
+    try { answer = JSON.parse(text) } catch {}
+    const extra = answer?.hookSpecificOutput
+    if (d.code === 2 || answer?.decision === 'block' || extra?.permissionDecision === 'deny') {
+      out.blocked = extra?.permissionDecisionReason || answer?.reason || text || 'без объяснения'
+      return out
+    }
+    if (d.code !== 0) continue
+    const context = answer ? extra?.additionalContext : (event === 'SessionStart' || event === 'UserPromptSubmit') && text
+    if (context) out.context += '\n' + String(context).slice(0, 8000)
+  }
+  return out
+}
+
 async function pluginRun(name, args, ctrl) {
   if (name === 'use_skill') {
     const skill = allSkills().find(s => s.name === args.name)
@@ -2637,6 +2705,9 @@ function expandCommand(text) {
       const skills = p.skills.map(s => s.name), commands = p.commands.map(c => '/' + c.name)
       const tools = p.mcp.flatMap(m => (m.tools || []).map(t => t.name))
       return row(p, (p.off ? '⏸ ' : '') + p.name, `${p.description || p.source || ''} · навыки: ${skills.length} · команды: ${commands.length} · MCP: ${tools.length}`,
+        ...(p.hooks?.length ? [button(p.hooksOn ? '🪝✓' : '🪝', p.hooksOn ? 'Выключить хуки' : 'Включить хуки', async () => {
+          if (p.hooksOn || await sheet('Хуки «' + p.name + '» сами запускают команды в песочнице. Доверяешь этому плагину?', ['Включить']) === 0) putPlugin({ ...p, hooksOn: !p.hooksOn })
+        })] : []),
         button(p.off ? '▶' : '⏸', p.off ? 'Включить' : 'Выключить', () => putPlugin({ ...p, off: !p.off })),
         button('×', 'Удалить', async () => {
           if (await sheet('Удалить плагин «' + p.name + '»?', ['Удалить']) === 0) putPlugin({ name: p.name, removed: true })
@@ -2680,9 +2751,9 @@ function expandCommand(text) {
     $('pl-add').textContent = 'Загрузка…'
     try {
       const plugin = await load()
-      const count = plugin.skills.length + plugin.commands.length + plugin.mcp.length
+      const count = plugin.skills.length + plugin.commands.length + plugin.mcp.length + (plugin.hooks?.length || 0)
       if (!count) return alert('Поддерживаемых компонентов не найдено. ' + plugin.skipped.join('; '))
-      const title = `«${plugin.name}»: навыков ${plugin.skills.length}, команд ${plugin.commands.length}, MCP ${plugin.mcp.length}. Ставь только то, чему доверяешь: плагин управляет поведением модели.`
+      const title = `«${plugin.name}»: навыков ${plugin.skills.length}, команд ${plugin.commands.length}, MCP ${plugin.mcp.length}, хуков ${plugin.hooks?.length || 0} (выключены, пока не включишь 🪝). Ставь только то, чему доверяешь: плагин управляет поведением модели.`
       if (await sheet(title, ['Установить']) !== 0) return
       for (const server of plugin.mcp) {
         try {

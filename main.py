@@ -17,6 +17,8 @@ import pathlib
 import httpx
 from auth import API_TOKEN, AuthGate
 import sync_store
+import compact
+import sandbox_store
 from sync_store import sync_handler
 from plugins import catalog_handler, fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
@@ -845,22 +847,23 @@ def process_reasoning_and_sandbox(body):
     return body
 
 
-def compact_context(body: dict, max_messages: int = 35):
-    messages = body.get("messages")
-    if not isinstance(messages, list) or len(messages) <= max_messages:
-        return body
-    system_messages = [m for m in messages if isinstance(m, dict) and m.get("role") == "system"]
-    other_messages = [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
-    if len(other_messages) > max_messages:
-        start = len(other_messages) - max_messages
-        while start > 0 and other_messages[start].get("role") != "user":
-            start -= 1
-        if start == 0:
-            return body
-        recent = other_messages[start:]
-        summary_msg = {"role": "system", "content": "[Gateway Context Compression]: Older messages were compacted."}
-        body["messages"] = system_messages + [summary_msg] + recent
-    return body
+async def summarize_history(model: str, text: str):
+    """Пересказ старой части чата той же моделью. None, если не получилось."""
+    if not gemini_pool.keys:
+        gemini_pool.refresh()
+    payload = {"model": model, "messages": [{"role": "system", "content": compact.PROMPT},
+                                            {"role": "user", "content": text}]}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=20.0)) as client:
+            for key in gemini_pool.order()[:3]:
+                resp = await client.post(f"{GEMINI_BASE}/chat/completions", json=payload,
+                                         headers=upstream_headers(key))
+                if resp.status_code == 200:
+                    return (resp.json()["choices"][0]["message"].get("content") or "").strip() or None
+                print(f"[compact] пересказ не получен: HTTP {resp.status_code}")
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        print(f"[compact] пересказ не получен: {exc.__class__.__name__}")
+    return None
 
 
 # ============ Endpoints ============
@@ -1014,7 +1017,7 @@ def _collect_new_files(snap_before):
                 continue
             for f in p.rglob("*"):
                 try:
-                    if not f.is_file():
+                    if f.is_symlink() or not f.is_file():
                         continue
                     sp = str(f)
                     mt = f.stat().st_mtime
@@ -1023,8 +1026,9 @@ def _collect_new_files(snap_before):
                     size = f.stat().st_size
                     if size == 0 or size > MAX_INLINE_FILE_BYTES:
                         continue
-                    with open(f, "rb") as fh:
-                        data = fh.read()
+                    data = sandbox_store.read_file(sp, d, MAX_INLINE_FILE_BYTES)
+                    if data is None:
+                        continue
                     fid = uuid.uuid4().hex
                     store_file(fid, {
                         "filename": f.name,
@@ -1112,6 +1116,7 @@ async def sandbox_run(request: Request):
         return error_response("Provide 'command' or 'code'.", 400, "invalid_request_error", "no_code")
 
     os.makedirs(SANDBOX_CWD, exist_ok=True)
+    await sandbox_store.store.restore(SANDBOX_CWD)
     loop = asyncio.get_event_loop()
     snap = _snapshot_dirs()
     try:
@@ -1129,6 +1134,7 @@ async def sandbox_run(request: Request):
         success, output, exit_code = False, f"Timed out after {SANDBOX_TIMEOUT}s", 124
 
     files = _collect_new_files(snap)
+    await sandbox_store.store.save(SANDBOX_CWD)
     return JSONResponse({
         "success": success, "code": exit_code,
         "output": output or "Executed successfully with no output.",
@@ -1298,7 +1304,9 @@ async def read_chat_body(request: Request):
     if not isinstance(body, dict):
         return None, error_response("JSON body must be an object", 400)
     body = normalize_multimodal(body)
-    body = compact_context(body)
+    model = str(body.get("model") or "")
+    model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
+    body = await compact.compact(body, lambda text: summarize_history(model, text))
     body = process_reasoning_and_sandbox(body) or body
     return body, None
 
