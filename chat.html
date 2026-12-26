@@ -579,7 +579,9 @@ function save() {
     id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage),
   }))
   trackChanges(kept)
-  store.set('chats', JSON.stringify(kept))
+  const json = JSON.stringify(kept)
+  store.set('chats', json)
+  if (store.get('chats') !== json) alert('Память браузера переполнена: новые сообщения не сохраняются. Удали чаты с большими файлами.')
   scheduleSync()
 }
 
@@ -629,7 +631,7 @@ function paintBasic(box, role, content) {
   if (!window.marked || !window.DOMPurify || typeof content !== 'string') {
     box.style.whiteSpace = 'pre-wrap'; box.textContent = content || ''; return
   }
-  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content), { FORBID_TAGS: ['style', 'form', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math'], FORBID_ATTR: ['style', 'srcset', 'background', 'poster'] }) }
+  try { box.innerHTML = DOMPurify.sanitize(marked.parse(content), { FORBID_TAGS: ['style', 'form', 'picture', 'source', 'video', 'audio', 'track', 'svg', 'math'], FORBID_ATTR: ['style', 'srcset', 'background', 'poster'], SANITIZE_NAMED_PROPS: true }) }
   catch { box.style.whiteSpace = 'pre-wrap'; box.textContent = content || '' }
 }
 
@@ -1338,6 +1340,7 @@ async function parseSSEStream(resp, onEvent, signal) {
 }
 
 async function ask(chat, sandbox, ctrl, streamId, from_) {
+  ctrl.signal.addEventListener('abort', () => fetch(`/stream/cancel/${encodeURIComponent(streamId)}`, { method: 'POST', headers: auth() }).catch(() => {}), { once: true })
   let answer = '', reasoning = '', error = '', usage = null, lastId = from_ - 1
   let doneSeen = false
   const calls = []
@@ -2139,6 +2142,7 @@ async function syncNow() {
 
 function applyRemote(data, meta) {
   let changed = false
+  if (!data.durable && !window.dbWarned) { window.dbWarned = true; alert('База не подключена: чаты хранятся только на этом устройстве') }
   Object.assign(deleted, data.deleted)
   chats = chats.filter(c => {
     const gone = !c.running && deleted[c.id] >= (c.updated || 0)
