@@ -3,7 +3,7 @@ import asyncio
 import re
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -12,32 +12,6 @@ from plugins import check_public
 HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",
            "Accept-Language": "ru,en;q=0.8"}
 MAX_PAGE = 1_500_000
-
-
-class Results(HTMLParser):
-    """Достаёт пары ссылка + описание по классам из выдачи."""
-
-    def __init__(self, link_class, snippet_class):
-        super().__init__()
-        self.link_class, self.snippet_class = link_class, snippet_class
-        self.items, self.field, self.tag = [], None, None
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        classes = (attrs.get("class") or "").split()
-        if tag == "a" and self.link_class in classes:
-            self.items.append({"title": "", "url": attrs.get("href") or "", "snippet": ""})
-            self.field, self.tag = "title", tag
-        elif self.snippet_class in classes and self.items:
-            self.field, self.tag = "snippet", tag
-
-    def handle_endtag(self, tag):
-        if tag == self.tag:
-            self.field = None
-
-    def handle_data(self, data):
-        if self.field:
-            self.items[-1][self.field] += data
 
 
 class Text(HTMLParser):
@@ -67,20 +41,6 @@ def page_text(html: str) -> str:
     parser.feed(html)
     lines = (" ".join(line.split()) for line in "".join(parser.parts).split("\n"))
     return "\n".join(line for line in lines if len(line) > 2)
-
-
-def parse_html(html: str, link_class: str, snippet_class: str) -> list:
-    parser = Results(link_class, snippet_class)
-    parser.feed(html)
-    found = []
-    for item in parser.items:
-        url = item["url"]
-        if "duckduckgo.com/l/" in url:  # переадресация DuckDuckGo
-            url = (parse_qs(urlsplit(url).query).get("uddg") or [""])[0]
-        if url.startswith(("http://", "https://")) and "duckduckgo.com/y.js" not in url:  # y.js - реклама
-            found.append({"title": " ".join(item["title"].split()), "url": url,
-                          "snippet": " ".join(item["snippet"].split())})
-    return found
 
 
 def parse_rss(xml: str) -> list:
@@ -118,41 +78,10 @@ async def fetch(client, url: str) -> str:
     raise ValueError("Слишком много переадресаций")
 
 
-async def duckduckgo(client, query):
-    response = await client.post("https://html.duckduckgo.com/html/", data={"q": query})
-    response.raise_for_status()
-    return parse_html(response.text, "result__a", "result__snippet")
-
-
-async def mojeek(client, query):
-    response = await client.get("https://www.mojeek.com/search", params={"q": query})
-    response.raise_for_status()
-    return parse_html(response.text, "title", "s")
-
-
 async def bing(client, query):
     response = await client.get("https://www.bing.com/search", params={"q": query, "format": "rss"})
     response.raise_for_status()
     return parse_rss(response.text)
-
-
-async def yahoo(client, query):
-    response = await client.get("https://search.yahoo.com/search", params={"p": query})
-    response.raise_for_status()
-    found = []
-    for url, title in re.findall(r'href="https://r\.search\.yahoo\.com/[^"]*?/RU=([^/"]+)/RK=[^"]*"[^>]*>(.*?)</a>',
-                                 response.text, re.S):
-        url, title = unquote(url), " ".join(page_text(title).split())
-        if title and url.startswith("http") and "yahoo.com" not in urlsplit(url).netloc:
-            found.append({"title": title, "url": url, "snippet": ""})
-    return found
-
-
-async def marginalia(client, query):
-    response = await client.get(f"https://api.marginalia.nu/public/search/{quote(query, safe='')}")
-    response.raise_for_status()
-    return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("description", "")}
-            for r in response.json().get("results", [])[:8]]
 
 
 async def wikipedia(client, query):
@@ -173,8 +102,8 @@ async def news(client, query):
     return parse_rss(response.text)[:6]
 
 
-ENGINES = {"duckduckgo": duckduckgo, "mojeek": mojeek, "bing": bing, "yahoo": yahoo,
-           "marginalia": marginalia, "wikipedia": wikipedia, "news": news}
+# DuckDuckGo, Mojeek, Yahoo и Marginalia с сервера Render не отвечают (проверено по логам)
+ENGINES = {"bing": bing, "wikipedia": wikipedia, "news": news}
 
 
 def merge(lists: list, limit: int = 8) -> list:
@@ -197,7 +126,7 @@ async def search(query: str) -> dict:
     found = {name: ([] if isinstance(a, BaseException) else a) for name, a in zip(ENGINES, answers)}
     errors = {name: str(getattr(getattr(a, "response", None), "status_code", "") or a.__class__.__name__)
               for name, a in zip(ENGINES, answers) if isinstance(a, BaseException)}
-    web = merge([found[n] for n in ("duckduckgo", "mojeek", "bing", "yahoo", "wikipedia", "marginalia")])
+    web = merge([found[n] for n in ("bing", "wikipedia")])
     async with httpx.AsyncClient(headers=HEADERS, timeout=8) as client:
         async def read(item):
             try:
@@ -227,10 +156,10 @@ async def read_url(url: str) -> dict:
 
 
 async def selfcheck():
-    """Строка в логах после запуска: какие поисковики отвечают с этого сервера."""
+    """Строка в логах после запуска: какие источники отвечают с этого сервера."""
     try:
-        result = await search("новости науки")
+        result = await search("Python 3.14 release date")
         print(f"[search] проверка: {result['engines']}, ошибки: {result['errors']}, страниц прочитано: "
-              f"{result['answer'].count('Текст страницы')}", flush=True)
+              f"{result['answer'].count('Текст страницы')}, первые: {[s['url'] for s in result['sources'][:4]]}", flush=True)
     except Exception as exc:
         print(f"[search] проверка не прошла: {exc.__class__.__name__}", flush=True)

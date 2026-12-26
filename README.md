@@ -71,7 +71,7 @@ fails (for example HTTP 429), the full history is sent.
 
 ## Web search
 
-`/search` queries DuckDuckGo, Mojeek, Bing, Wikipedia and Google News from the server
+`/search` queries Bing, Wikipedia and Google News from the server
 (no API keys) and reads the top pages. A full URL as the query reads that page.
 
 ## Plugin settings sync
