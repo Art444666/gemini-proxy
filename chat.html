@@ -358,6 +358,16 @@ details[open]>:not(summary){animation:rise .22s ease-out}
   .code-copy{padding:8px 12px}
   .follow button{padding:9px 14px}
 }
+#toasts{position:fixed;z-index:300;left:12px;right:12px;bottom:calc(96px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+#toasts div{max-width:420px;padding:11px 16px;background:var(--bg-elev);border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.45);font-size:14px;pointer-events:auto;animation:rise .25s cubic-bezier(.2,.8,.2,1)}
+#ask{z-index:250}
+.ask{padding:14px;display:flex;flex-direction:column;gap:8px}
+.ask b{padding:4px 6px;overflow-wrap:anywhere}
+.ask button:not(.grip){min-height:46px;background:var(--bg);border:1px solid var(--border);border-radius:12px;flex-shrink:0}
+.ask button.danger{color:var(--error)}
+footer.composer{position:relative}
+#down{position:absolute;right:16px;bottom:calc(100% + 8px);width:40px;height:40px;padding:0;border-radius:50%;background:var(--bg-elev);border:1px solid var(--border-strong);box-shadow:0 6px 20px rgba(0,0,0,.4);z-index:20;animation:rise .2s}
+.chat-item{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 </style>
 </head>
 <body>
@@ -469,6 +479,8 @@ details[open]>:not(summary){animation:rise .22s ease-out}
 
 <div id="hub" class="overlay" hidden><div class="palette hub"><nav><button data-tab="memory">Память</button><button data-tab="prompts">Промпты</button><button data-tab="stats">Статистика</button></nav><div id="hub-body" style="display:contents"></div></div></div>
 <div id="editor" hidden><div class="line"><button id="ed-save">Скачать</button><button id="ed-close">Закрыть</button></div><textarea id="ed-code" spellcheck="false"></textarea><iframe id="ed-view" sandbox="allow-scripts"></iframe></div>
+
+<div id="ask" class="overlay" hidden><div class="palette ask"></div></div>
 
 <div id="palette-overlay" class="overlay" hidden>
   <div class="palette">
@@ -719,10 +731,10 @@ function renderList() {
     item.append(status, titleWrap)
     const del = el('button', {
       className: 'chat-delete', textContent: '×',
-      onclick: e => {
+      onclick: async e => {
         e.stopPropagation()
         if (c.running) return
-        if (c.messages.length && !confirm('Удалить чат «' + c.title + '»?')) return
+        if (c.messages.length && await sheet('Удалить чат «' + c.title + '»?', ['Удалить']) !== 0) return
         chats = chats.filter(x => x !== c)
         save()
         open(c === currentChat ? null : currentChat)
@@ -2230,6 +2242,7 @@ try {
   const phone = matchMedia('(max-width:700px)')
   const shown = id => !document.getElementById(id).hidden
   const layers = [
+    ['ask', () => closeSheet()],
     ['palette-overlay', () => closePalette()],
     ['hub', () => { q('#hub').hidden = true }],
     ['editor', () => q('#ed-close').click()],
@@ -2241,7 +2254,7 @@ try {
 
   document.body.append(Object.assign(document.createElement('div'), { id: 'veil' }))
 
-  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay']]) {
+  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#settings-pop', 'settings-pop'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask']]) {
     const box = q(sheet), close = layers.find(l => l[0] === id)[1]
     const grip = Object.assign(document.createElement('div'), { className: 'grip', onclick: e => { e.stopPropagation(); close() } })
     box.prepend(grip)
@@ -2306,6 +2319,71 @@ try {
   addEventListener('keydown', e => { if (e.key === 'Escape') top()?.() })
 
   q('#model-picker').addEventListener('click', () => { if (matchMedia('(pointer:coarse)').matches) q('#model-menu .menu-search').blur() })
+}
+</script>
+<script>
+{
+  const byId = id => document.getElementById(id)
+  const toasts = Object.assign(document.createElement('div'), { id: 'toasts' })
+  document.body.append(toasts)
+  window.alert = text => {
+    const box = Object.assign(document.createElement('div'), { textContent: text, onclick: () => box.remove() })
+    toasts.append(box)
+    setTimeout(() => box.remove(), 4000)
+  }
+
+  const layer = byId('ask'), body = layer.querySelector('.ask')
+  let answer = null
+  const done = i => {
+    layer.hidden = true
+    const reply = answer
+    answer = null
+    reply?.(i)
+  }
+  window.sheet = (title, labels) => new Promise(resolve => {
+    answer?.(-1)
+    answer = resolve
+    body.querySelectorAll(':scope>:not(.grip)').forEach(n => n.remove())
+    body.append(Object.assign(document.createElement('b'), { textContent: title }))
+    for (const [i, label] of [...labels, 'Отмена'].entries()) body.append(Object.assign(document.createElement('button'), {
+      textContent: label,
+      className: label.includes('Удалить') ? 'danger' : '',
+      onclick: e => { e.stopPropagation(); done(i < labels.length ? i : -1) }
+    }))
+    layer.hidden = false
+  })
+  window.closeSheet = () => done(-1)
+  layer.onclick = e => { e.stopPropagation(); if (e.target === layer) done(-1) }
+
+  byId('list').addEventListener('contextmenu', async e => {
+    const row = e.target.closest('.row')
+    if (!row || e.target.closest('input')) return
+    e.preventDefault()
+    const [item, pin, dir, ren, del] = row.children
+    const actions = [[pin.classList.contains('on') ? '📌 Открепить' : '📌 Закрепить', pin], ['📁 В папку', dir], ['✎ Переименовать', ren], ['× Удалить', del]]
+    const i = await sheet(item.querySelector('.chat-title')?.textContent || 'Чат', actions.map(a => a[0]))
+    if (i >= 0) actions[i][1].click()
+  })
+
+  const log = byId('log')
+  const down = Object.assign(document.createElement('button'), { id: 'down', textContent: '↓', title: 'Вниз', hidden: true })
+  document.querySelector('footer.composer').append(down)
+  const check = () => { down.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 200 }
+  down.onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' })
+  log.addEventListener('scroll', check, { passive: true })
+
+  let chat = currentChat, count = log.children.length
+  const calm = matchMedia('(prefers-reduced-motion:reduce)')
+  const enter = [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }]
+  new MutationObserver(() => {
+    if (!calm.matches) {
+      if (chat !== currentChat) log.animate([{ opacity: 0 }, { opacity: 1 }], 220)
+      else [...log.children].slice(count).forEach(n => n.animate(enter, { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }))
+    }
+    chat = currentChat
+    count = log.children.length
+    check()
+  }).observe(log, { childList: true })
 }
 </script>
 </body>
