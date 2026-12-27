@@ -1,4 +1,4 @@
-\"\"\"Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта.\"\"\"
+"""Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта."""
 import asyncio
 import base64
 import copy
@@ -280,7 +280,7 @@ async def start_telegram_bot_poller(conf: dict):
             try:
                 resp = await client.get(f"{base}/getUpdates", params={"offset": offset, "timeout": 20})
                 data = resp.json()
-                if data.get("ok") and data.get("result")}:
+                if data.get("ok") and data.get("result"):
                     for update in data["result"]:
                         offset = update["update_id"] + 1
                         msg = update.get("message")
