@@ -412,7 +412,6 @@ footer.composer{position:relative}
 #plugins .pl-row button{min-height:40px;min-width:40px}
 #pl-list,#pl-found{max-height:45dvh;overflow:auto}
 #pl-tab-mine[aria-pressed=true],#pl-tab-cat[aria-pressed=true]{border-color:var(--border-strong);font-weight:600}
-#model-picker{margin-right:auto}
 @media(min-width:701px){#export-menu{top:auto!important;bottom:12px;left:276px!important;right:auto!important}}
 
 /* окно настроек */
@@ -642,6 +641,13 @@ aside #side-tools.open{border-color:var(--border-strong)}
 aside #side-tools.open button{color:var(--text)}
 #new-chat,#chat-search{border:1px solid var(--border-strong)}
 main .composer,#composer{border:1px solid var(--border-strong)}
+/* шапка из матового стекла: сообщения просвечивают сквозь неё размытыми */
+header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in srgb,var(--bg) 55%,transparent);-webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);border-bottom:1px solid var(--line);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--text) 8%,transparent),0 6px 18px rgba(0,0,0,.18)}
+/* выбор модели внутри поля ввода, справа перед отправкой */
+.bar #model-picker{margin-left:auto;flex:0 1 auto;min-width:0;background:transparent;border-color:transparent}
+.bar #model-picker:hover{background:var(--bg-hover)}
+.bar #send{margin-left:0}
+@media(max-width:600px){.bar{flex-wrap:wrap}.bar #model-picker{order:-1;flex:0 0 100%;justify-content:flex-start}.bar #model-picker .model-name{max-width:200px}.bar #send{margin-left:auto}}
 </style>
 </head>
 <body>
@@ -668,11 +674,6 @@ main .composer,#composer{border:1px solid var(--border-strong)}
 <div class="app">
   <header class="topbar">
     <button id="menu" title="Чаты"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
-    <button class="picker-trigger" id="model-picker">
-      <span class="model-name">Модель</span>
-      <span class="reasoning-badge" hidden></span>
-      <svg class="ic chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-    </button>
   </header>
   <canvas id="bg"></canvas>
   <main id="log"></main>
@@ -689,6 +690,11 @@ main .composer,#composer{border:1px solid var(--border-strong)}
         <button id="talk" title="Режим разговора"><svg class="ic" aria-hidden="true"><use href="#i-headphones"/></svg></button>
         <label class="chip-toggle" id="wbox"><input type="checkbox" id="web" checked><span class="chip-body"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>Поиск</span></label>
         <label class="chip-toggle" id="sbox" hidden><input type="checkbox" id="use" checked><span class="chip-body"><svg class="ic" aria-hidden="true"><use href="#i-bolt"/></svg>Песочница</span></label>
+        <button class="picker-trigger" id="model-picker">
+          <span class="model-name">Модель</span>
+          <span class="reasoning-badge" hidden></span>
+          <svg class="ic chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+        </button>
         <button id="send" title="Отправить (Enter)"><svg class="ic" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
       </div>
     </div>
@@ -1544,18 +1550,24 @@ document.querySelectorAll('#slider-labels span').forEach(s => {
 
 function openPicker() {
   const trigger = $('model-picker'), menu = $('model-menu')
-  const rect = trigger.getBoundingClientRect()
-  menu.style.top = (rect.bottom + 8) + 'px'
-  menu.style.left = rect.left + 'px'
-  menu.style.minWidth = Math.max(300, rect.width) + 'px'
   menu.hidden = false
   renderPickerMenu(modelMenuFilter)
   applyReasoningUI(CURRENT_REASONING)
   if (CURRENT_REASONING === 3) startParticles()
+  placePicker()
   const search = menu.querySelector('.menu-search')
   search.value = modelMenuFilter
   search.focus()
   document.addEventListener('click', outsideClick)
+}
+// кнопка стоит в поле ввода, поэтому меню открывается туда, где больше места (обычно вверх)
+function placePicker() {
+  const menu = $('model-menu'), rect = $('model-picker').getBoundingClientRect()
+  const up = rect.top > innerHeight - rect.bottom
+  menu.style.top = up ? 'auto' : (rect.bottom + 8) + 'px'
+  menu.style.bottom = up ? (innerHeight - rect.top + 8) + 'px' : 'auto'
+  menu.style.maxHeight = Math.min(innerHeight * .75, (up ? rect.top : innerHeight - rect.bottom) - 16) + 'px'
+  menu.style.left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px'
 }
 function closePicker() {
   $('model-menu').hidden = true
