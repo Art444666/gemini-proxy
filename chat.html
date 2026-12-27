@@ -13,6 +13,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" defer></script>
 <style>
+  
 :root{
   --bg:#0b0e14;--bg-side:#090b10;--bg-elev:#141925;--bg-hover:#1e2535;
   --border:#232b3d;--border-strong:#38435e;
@@ -20,6 +21,22 @@
   --accent:#8fa6ff;--accent-hover:#7a8fe0;--accent-soft:rgba(143,166,255,.15);
   --code-bg:#1a1917;--error:#e85c5c;--warn:#eab308;
 }
+  /* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%}
