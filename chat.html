@@ -2457,7 +2457,7 @@ function applyUI() {
   document.querySelectorAll('#u-swatches button').forEach(b => b.classList.toggle('on', b.dataset.c === UI.accent))
   paintRanges()
 }
-function setUI(k, v) { UI[k] = v; store.set('ui_prefs', JSON.stringify(UI)); applyUI() }
+function setUI(k, v) { UI[k] = v; store.set('ui_prefs', JSON.stringify(UI)); applyUI(); scheduleSync() }
 
 document.querySelectorAll('#u-dots button').forEach(b => b.onclick = e => {
   e.stopPropagation()
@@ -2600,8 +2600,8 @@ async function syncNow() {
   try {
     const meta = readJSON('sync_meta', {})
     const plugins = store.get('plugins') || ''
-    for (const key of ['memory', 'prompts']) {
-      const value = store.get(key) || ''
+    for (const key of ['memory', 'prompts', 'ui']) {
+      const value = store.get(key === 'ui' ? 'ui_prefs' : key) || ''
       meta[key] ||= { v: '', t: 0 }
       if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
     }
@@ -2635,6 +2635,14 @@ function applyRemote(data, meta, plugins) {
     changed = true
   }
   for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
+  // настройки вида (тема, точки и т. д.)
+  if (data.ui && (store.get('ui_prefs') || '') === meta.ui.v) {
+    meta.ui = data.ui
+    if (data.ui.v && data.ui.v !== store.get('ui_prefs')) {
+      store.set('ui_prefs', data.ui.v)
+      try { Object.assign(UI, JSON.parse(data.ui.v)); applyUI() } catch {}
+    }
+  }
   delete meta.plugins
   for (const item of JSON.parse(data.secrets?.v || '[]')) if (item.t > (tokenTimes()[item.name] || 0) && item.token !== undefined) setMcpToken(item.name, item.token, item.t)
   if ((store.get('plugins') || '') === plugins && data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.() }
