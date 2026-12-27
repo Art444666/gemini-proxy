@@ -1,19 +1,15 @@
 """Свой аккаунт Telegram через Telethon (MTProto).
 
-Порядок доставки кода (решает сервер Telegram, клиент только просит):
-  1) force_sms=False (по умолчанию) — Telegram СНАЧАЛА кладёт код в сервисный
-     чат «Telegram» на другом авторизованном устройстве (SentCodeTypeApp).
-     Если активной сессии нет — fallback на SMS, потом звонок.
-  2) force_sms=True — принудительно SMS (allow_app_hash=False), доставка в
-     приложение запрещена.
-  3) resend — запросить следующий канал (next_type), обычно звонок, если
-     первый не дошёл.
+Вход:
+  * QR (qr_init → qr_poll) — нужен только api_id/api_hash; номер не нужен.
+  * Код (code → resend → sign) — Telegram сначала пытается доставить код
+    в приложение (SentCodeTypeApp), потом SMS/звонок; force_sms=True — SMS.
 
-Вход по QR (qr_init → qr_poll) — номер не нужен вообще, только api_id/api_hash.
+Подтверждение действий в браузере НЕ требуется. Перед каждым вызовом
+инструмента проверяется валидность сессии (is_user_authorized); аргументы
+валидируются в check(); для WRITE действует throttle() от рассылок.
 
 Сессия попадает в браузер и базу только зашифрованной ключом сервера.
-Изменяющее действие выполняется, только если клиент вернул то же значение
-confirm, что получил от tg_resolve и показал пользователю.
 """
 import asyncio
 import base64
@@ -144,7 +140,6 @@ async def guarded(work):
 
 # ---------- вход: общие проверки ----------
 def api_credentials(body: dict):
-    """Только api_id/api_hash — для QR-входа номер не нужен."""
     api_id = str(body.get("api_id") or "").strip()
     api_hash = str(body.get("api_hash") or "").strip().lower()
     if not re.fullmatch(r"\d{4,10}", api_id):
@@ -155,7 +150,6 @@ def api_credentials(body: dict):
 
 
 def credentials(body: dict):
-    """api_id/api_hash + номер — для входа по коду."""
     api_id, api_hash = api_credentials(body)
     phone = re.sub(r"[\s()-]", "", str(body.get("phone") or ""))
     if not PHONE.fullmatch(phone):
@@ -164,7 +158,6 @@ def credentials(body: dict):
 
 
 def _code_info(sent) -> dict:
-    """Разбор auth.SentCode: куда именно Telegram положил код и что будет дальше."""
     kind = type(sent.type).__name__
     next_kind = type(sent.next_type).__name__ if sent.next_type else None
     return {
@@ -176,11 +169,8 @@ def _code_info(sent) -> dict:
     }
 
 
-# ---------- вход по коду (Telegram → SMS → звонок) ----------
+# ---------- вход по коду ----------
 async def send_code(body: dict) -> dict:
-    """По умолчанию (force_sms=False) Telegram СНАЧАЛА пытается доставить код
-    в приложение (SentCodeTypeApp, если есть другая активная сессия), и только
-    при её отсутствии — SMS/звонок. force_sms=True — принудительно SMS."""
     api_id, api_hash, phone = credentials(body)
     force_sms = bool(body.get("force_sms"))
     async with connected("", api_id, api_hash) as client:
@@ -197,8 +187,6 @@ async def send_code(body: dict) -> dict:
 
 
 async def resend_code(body: dict) -> dict:
-    """Просит Telegram повторить код другим каналом (обычно next_type — звонок).
-    Используй, если код в приложении/SMS не дошёл."""
     data = unpack(body.get("pending"))
     if time.time() - data.get("t", 0) > CODE_TTL:
         raise ValueError("Код устарел: запросите новый")
@@ -255,7 +243,7 @@ async def sign_in(body: dict) -> dict:
     return {"box": box, "name": utils.get_display_name(me) or data["phone"]}
 
 
-# ---------- вход по QR (номер не нужен) ----------
+# ---------- вход по QR ----------
 async def qr_init(body: dict) -> dict:
     api_id, api_hash = api_credentials(body)
     async with connected("", api_id, api_hash) as client:
@@ -472,6 +460,7 @@ def title_of(entity) -> str:
 
 
 async def describe(client, tool: str, args: dict) -> dict:
+    """Предпросмотр действия: что именно затронет инструмент."""
     if tool == "tg_join":
         link = str(args["link"]).strip()
         invite = INVITE.fullmatch(link)
@@ -493,7 +482,7 @@ async def describe(client, tool: str, args: dict) -> dict:
     return info
 
 
-async def act(client, tool: str, args: dict, confirmed: str) -> dict:
+async def act(client, tool: str, args: dict) -> dict:
     if tool == "tg_chats":
         limit, unread = number(args, "limit", 20, 50), args.get("unread") is True
         chats = []
@@ -525,8 +514,6 @@ async def act(client, tool: str, args: dict, confirmed: str) -> dict:
 
     if tool == "tg_join":
         link = str(args["link"]).strip()
-        if confirmed != link:
-            raise ValueError("Подтверждение не совпадает с действием")
         invite = INVITE.fullmatch(link)
         if invite:
             await client(functions.messages.ImportChatInviteRequest(invite.group(1)))
@@ -538,8 +525,6 @@ async def act(client, tool: str, args: dict, confirmed: str) -> dict:
         return {"joined": link}
 
     entity = await resolve(client, one_chat(args))
-    if confirmed != str(utils.get_peer_id(entity)):
-        raise ValueError("Подтверждение не совпадает с получателем: действие отменено")
     if tool == "tg_send":
         reply = str(args.get("reply_to") or "")
         sent = await client.send_message(entity, message_text(args), parse_mode=None,
@@ -562,15 +547,15 @@ async def act(client, tool: str, args: dict, confirmed: str) -> dict:
     return {"read": title_of(entity)}
 
 
-async def run(tool: str, args: dict, conf: dict, confirmed: str = "") -> dict:
+async def run(tool: str, args: dict, conf: dict) -> dict:
+    """Без подтверждения. Проверяет: известный инструмент, корректность
+    аргументов, валидность сессии (is_user_authorized), лимит на WRITE."""
     if tool not in READ | WRITE:
         raise ValueError("Неизвестный инструмент")
-    if tool in WRITE and not confirmed:
-        raise ValueError("Нужно подтверждение в браузере")
     if tool == "tg_resolve":
         target = str(args.get("tool") or "")
         if target not in WRITE or not isinstance(args.get("args"), dict):
-            raise ValueError("Нечего подтверждать")
+            raise ValueError("Укажите tool (из WRITE) и args")
         check(target, args["args"])
     else:
         check(tool, args)
@@ -582,6 +567,6 @@ async def run(tool: str, args: dict, conf: dict, confirmed: str = "") -> dict:
         async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
             if not await client.is_user_authorized():
                 raise ValueError("Сессия больше не действует: войдите заново")
-            return await act(client, tool, args, confirmed)
+            return await act(client, tool, args)
 
     return await guarded(work())
