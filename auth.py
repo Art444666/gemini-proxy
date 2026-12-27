@@ -34,40 +34,94 @@ PUBLIC = {"/", "/health", "/healthz"}
 FAILS = {}  # id аккаунта или вид проверки -> время неудачных попыток
 
 PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0e14">
-<title>Вход</title><style>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0e14">
+<title>Вход — Gemini Chat</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400&display=swap">
+<style>
+:root{--bg:#0b0e14;--elev:#141925;--border:#232b3d;--strong:#38435e;--text:#f0f2f8;--mute:#a3a9bb;--accent:#8fa6ff;color-scheme:dark}
 *{box-sizing:border-box;margin:0}
-body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:20px;background:radial-gradient(700px circle at 50% 30%,#1a2142,#0b0e14 70%);color:#e6e9f2;font:15px system-ui,sans-serif}
-form{width:min(320px,100%);display:flex;flex-direction:column;gap:14px;text-align:center}
-form[hidden],button[hidden]{display:none}
-.link{background:none;color:#8fa6ff;padding:6px;font-weight:400}
-h1{font-size:22px}
-input,button{font:inherit;padding:14px;border-radius:12px;border:1px solid #232b3d;outline:0}
-input{background:#141925;color:inherit;text-align:center;font-size:18px}
-input:focus{border-color:#8fa6ff}
-button{background:#8fa6ff;color:#0b0e14;border:0;font-weight:600;cursor:pointer}
-p{color:#ff9d9d;min-height:20px;text-align:center;margin-top:14px}
-main{width:min(320px,100%)}
+[hidden]{display:none!important}
+body{min-height:100vh;min-height:100dvh;display:flex;padding:24px 16px;background:radial-gradient(90% 60% at 50% 0,color-mix(in srgb,var(--accent) 20%,transparent),transparent 70%),var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,sans-serif}
+main{margin:auto;width:min(380px,100%)}
+header{text-align:center;margin-bottom:24px}
+header svg{width:120px;height:72px;overflow:visible;color:var(--accent)}
+.ink{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-dasharray:1;animation:ink 1.6s .2s ease-in-out both}
+.quill{fill:currentColor;animation:write 1.6s .2s ease-in-out both}
+@keyframes ink{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes write{0%{transform:translate(-62px,4px) rotate(-8deg)}50%{transform:translate(-30px,-3px) rotate(6deg)}100%{transform:none}}
+h1{font:400 34px/1.2 "Source Serif 4",Georgia,serif;letter-spacing:-.02em;margin-top:8px}
+header p{color:var(--mute)}
+.card{padding:20px;border:1px solid var(--border);border-radius:22px;background:color-mix(in srgb,var(--elev) 70%,transparent);box-shadow:0 20px 50px rgba(0,0,0,.4),inset 0 1px 0 color-mix(in srgb,var(--text) 7%,transparent)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-bottom:18px;border-radius:14px;background:var(--bg)}
+form{display:flex;flex-direction:column;gap:14px}
+label{display:flex;flex-direction:column;gap:6px;color:var(--mute);font-size:13px}
+input,button{font:inherit;border-radius:11px;min-height:46px}
+input{width:100%;padding:10px 14px;background:var(--bg);color:var(--text);font-size:16px;border:1px solid var(--strong);transition:border-color .15s,box-shadow .15s}
+input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+button{border:1px solid transparent;cursor:pointer;font-weight:600}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.6;cursor:wait}
+.tabs button{min-height:38px;background:none;color:var(--mute);border-radius:10px}
+.tabs button[aria-pressed=true]{background:var(--elev);color:var(--text);border-color:var(--strong)}
+.pass{position:relative;display:block}
+.pass input{padding-right:96px}
+.eye{position:absolute;right:4px;top:4px;min-height:38px;padding:0 10px;background:none;color:var(--mute);font-size:13px;font-weight:500}
+.go{margin-top:4px;background:var(--accent);color:var(--bg)}
+.go:hover{filter:brightness(1.08)}
+#fp{width:100%;margin-top:10px;background:none;color:var(--text);border-color:var(--strong)}
+#msg{margin-top:14px;padding:10px 14px;border-radius:11px;background:rgba(232,92,92,.14);border:1px solid rgba(232,92,92,.4);color:#ffb3b3;text-align:center}
+#msg:empty{display:none}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body><main>
-<form id="in" method="post" action="/login"><h1>Gemini Chat</h1>
-<input name="name" placeholder="Имя аккаунта" autocomplete="username" maxlength="24" required autofocus>
-<input type="password" name="password" placeholder="Пароль" autocomplete="current-password" required>
-<button>Войти</button><button type="button" id="fp" hidden>Войти по отпечатку</button>
-<button type="button" class="link" data-show="up">Регистрация</button></form>
-<form id="up" method="post" action="/register" hidden><h1>Новый аккаунт</h1>
-<input name="name" placeholder="Имя аккаунта" autocomplete="username" minlength="2" maxlength="24" required>
-<input type="password" name="password" placeholder="Пароль, от 8 символов" autocomplete="new-password" minlength="8" maxlength="128" required>
-<input name="invite" placeholder="Код приглашения" autocomplete="off" required>
-<button>Создать</button><button type="button" class="link" data-show="in">У меня есть аккаунт</button></form>
-<p id="msg">__MESSAGE__</p></main><script>
+<header><svg viewBox="0 0 120 72" aria-hidden="true"><path class="ink" pathLength="1" d="M14 60C30 48 40 70 56 60S76 54 82 58"/><g class="quill"><path d="M112 4C86 6 72 24 76 44l-8 16 3 2 10-13c19 0 29-17 31-45z"/></g></svg>
+<h1>Gemini Chat</h1><p id="sub">С возвращением</p></header>
+<div class="card">
+<nav class="tabs"><button type="button" data-show="in">Вход</button><button type="button" data-show="up">Регистрация</button></nav>
+<form id="in" method="post" action="/login">
+<label>Имя аккаунта<input name="name" autocomplete="username" maxlength="24" required autofocus></label>
+<label>Пароль<span class="pass"><input type="password" name="password" autocomplete="current-password" required><button type="button" class="eye">Показать</button></span></label>
+<button class="go">Войти</button></form>
+<form id="up" method="post" action="/register" hidden>
+<label>Имя аккаунта<input name="name" autocomplete="username" minlength="2" maxlength="24" required></label>
+<label>Пароль, от 8 символов<span class="pass"><input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="eye">Показать</button></span></label>
+<label>Код приглашения<input name="invite" autocomplete="off" required></label>
+<button class="go">Создать аккаунт</button></form>
+<button type="button" id="fp" hidden>Войти по отпечатку</button>
+<p id="msg" role="alert">__MESSAGE__</p>
+</div></main><script>
+// те же тема и акцент, что выбраны в чате
+try {
+  const ui = JSON.parse(localStorage.getItem('ui_prefs') || '{}')
+  const chat = { warm: ['#262624', '#30302e', '#3d3d3a', '#55544f'], amoled: ['#000000', '#0c0c0e', '#1f1f24', '#34343c'], forest: ['#0d1512', '#15211c', '#24362e', '#385246'] }
+  const root = document.documentElement.style
+  if (chat[ui.theme]) {
+    ['--bg', '--elev', '--border', '--strong'].forEach((k, i) => root.setProperty(k, chat[ui.theme][i]))
+    document.querySelector('meta[name=theme-color]').content = chat[ui.theme][0]
+  }
+  if (ui.accent) root.setProperty('--accent', ui.accent)
+} catch {}
 const enc = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
 const dec = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
 const post = async (url, data) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j }
 const saved = JSON.parse(localStorage.getItem('passkey') || 'null')
 const fp = document.getElementById('fp')
-if (saved && window.PublicKeyCredential) fp.hidden = false
-const show = id => { for (const f of ['in', 'up']) document.getElementById(f).hidden = f !== id }
+const canFp = saved && window.PublicKeyCredential
+const show = id => {
+  for (const f of ['in', 'up']) document.getElementById(f).hidden = f !== id
+  for (const b of document.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed', b.dataset.show === id)
+  document.getElementById('sub').textContent = id === 'in' ? 'С возвращением' : 'Новый аккаунт по приглашению'
+  fp.hidden = !canFp || id !== 'in'
+}
 for (const b of document.querySelectorAll('[data-show]')) b.onclick = () => { document.getElementById('msg').textContent = ''; show(b.dataset.show) }
+for (const b of document.querySelectorAll('.eye')) b.onclick = e => {
+  e.preventDefault()
+  const i = b.previousElementSibling, hidden = i.type === 'password'
+  i.type = hidden ? 'text' : 'password'
+  b.textContent = hidden ? 'Скрыть' : 'Показать'
+}
+for (const f of document.forms) f.onsubmit = () => { const b = f.querySelector('.go'); b.disabled = true; b.textContent = f.id === 'in' ? 'Входим…' : 'Создаём…' }
+addEventListener('pageshow', e => { if (e.persisted) location.reload() })
 show('__MODE__')
 fp.onclick = async () => {
   try {
