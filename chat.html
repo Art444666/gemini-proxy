@@ -648,6 +648,16 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
 .bar #model-picker:hover{background:var(--bg-hover)}
 .bar #send{margin-left:0}
 @media(max-width:600px){.bar{flex-wrap:wrap}.bar #model-picker{order:-1;flex:0 0 100%;justify-content:flex-start}.bar #model-picker .model-name{max-width:200px}.bar #send{margin-left:auto}}
+.x-btn{position:absolute;top:8px;right:8px;z-index:5;width:32px;height:32px;display:grid;place-items:center;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg-elev);color:var(--text);cursor:pointer;font-size:18px;line-height:1;padding:0}
+.x-btn:hover{background:var(--bg-hover)}
+#hub .palette,#plugins .palette,#palette-overlay>*{position:relative}
+#hub .palette,#plugins .palette{padding-top:48px}
+#palette-overlay input{padding-right:48px}
+#model-menu,#export-menu{padding-top:46px!important}
+.x-btn{z-index:7}
+#ask .palette{position:relative;padding-top:48px}
+aside>.x-btn{display:none}
+@media(max-width:700px){aside{padding-top:48px}aside>.x-btn{display:grid}}
 </style>
 </head>
 <body>
@@ -815,7 +825,7 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
 </div></div>
 
 <div id="pl-info" class="overlay" hidden><div class="palette hub">
-  <div class="pl-row"><span id="pi-icon"></span><div><b id="pi-name"></b><small id="pi-meta"></small></div><button class="ui-btn" id="pi-close" title="Закрыть"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="pl-row"><span id="pi-icon"></span><div><b id="pi-name"></b><small id="pi-meta"></small></div><button class="ui-btn" id="pi-close" title="Назад к плагинам">← Назад</button></div>
   <p id="pi-text"></p>
   <div class="line"><button class="ui-btn grow" id="pi-tr">Перевести на русский</button><button class="ui-btn grow" id="pi-in">Что внутри</button></div>
   <p id="pi-inside" hidden></p>
@@ -2898,7 +2908,7 @@ try {
   window.sheet = (title, labels) => new Promise(resolve => {
     answer?.(-1)
     answer = resolve
-    body.querySelectorAll(':scope>:not(.grip)').forEach(n => n.remove())
+    body.querySelectorAll(':scope>:not(.grip):not(.x-btn)').forEach(n => n.remove())
     body.append(Object.assign(document.createElement('b'), { textContent: title }))
     for (const [i, label] of [...labels, 'Отмена'].entries()) body.append(Object.assign(document.createElement('button'), {
       textContent: label,
@@ -3613,6 +3623,18 @@ $('settings-btn').addEventListener('click', async () => {
   } catch {}
 })
 $('acc-item').addEventListener('click', () => { $('settings-btn').click(); [...document.querySelectorAll('.set-nav [data-pane]')].find(b => b.textContent.trim() === 'Аккаунт')?.click() })
+
+// крестики, чтобы не тыкать мимо окна
+for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
+  const x = el('button', { type: 'button', className: 'x-btn', title: 'Закрыть', textContent: '×' })
+  x.addEventListener('click', e => { e.stopPropagation(); $(target).hidden = true })
+  document.querySelector(box)?.append(x)
+}
+for (const [box, close] of [['#ask .palette', () => closeSheet()], ['aside', () => document.querySelector('aside').classList.remove('open')]]) {
+  const x = el('button', { type: 'button', className: 'x-btn', title: 'Закрыть', textContent: '×' })
+  x.addEventListener('click', e => { e.stopPropagation(); close() })
+  document.querySelector(box)?.append(x)
+}
 </script>
 </body>
 </html>
