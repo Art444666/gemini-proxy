@@ -14,11 +14,10 @@
 import asyncio
 import hashlib
 import json
-import logging
+import os
 import re
 import secrets
 import time
-from collections import defaultdict
 from contextlib import asynccontextmanager
 
 import segno
@@ -26,7 +25,6 @@ from cryptography.fernet import InvalidToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from telethon import TelegramClient, errors, functions, types, utils
-from telethon.network import ConnectionTcpFull, MTProtoSender
 from telethon.sessions import StringSession
 
 from sync_store import CIPHER
@@ -39,7 +37,8 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 TIMEOUT = 60
 CODE_TTL = 600
 QR_TTL = 180
-TEST_DC = ("149.154.167.51", 443, 2)
+# необязательно: задайте на сервере, чтобы не вводить на сайте (pop — чтобы не видела песочница)
+ENV_API = (os.environ.pop("TG_API_ID", "").strip(), os.environ.pop("TG_API_HASH", "").strip())
 INVITE = re.compile(r"(?:https?://)?t\.me/(?:\+|joinchat/)([\w-]+)/?")
 PUBLIC = re.compile(r"(?:@|(?:https?://)?t\.me/)([A-Za-z]\w{3,31})/?")
 USERNAME = re.compile(r"[A-Za-z]\w{3,31}")
@@ -146,6 +145,8 @@ async def guarded(work):
 def api_credentials(body: dict):
     api_id = str(body.get("api_id") or "").strip()
     api_hash = str(body.get("api_hash") or "").strip().lower()
+    if not api_id and not api_hash:
+        api_id, api_hash = ENV_API[0], ENV_API[1].lower()
     if not re.fullmatch(r"\d{4,10}", api_id):
         raise ValueError("api_id состоит только из цифр (my.telegram.org)")
     if not re.fullmatch(r"[0-9a-f]{32}", api_hash):
@@ -171,18 +172,6 @@ def _code_info(sent) -> dict:
         "hint": CODE_HINTS.get(kind, f"Код отправлен ({kind})"),
         "next_hint": CODE_HINTS.get(next_kind) if next_kind else None,
     }
-
-
-# ---------- проверка связи ----------
-async def ping(body: dict) -> dict:
-    """Только проверяет связь с Telegram: без api_id, номера и входа."""
-    loggers = defaultdict(lambda: logging.getLogger("telethon"))
-    sender = MTProtoSender(None, loggers=loggers, retries=1, auto_reconnect=False, connect_timeout=10)
-    try:
-        await sender.connect(ConnectionTcpFull(*TEST_DC, loggers=loggers))
-    finally:
-        await sender.disconnect()
-    return {"ok": True}
 
 
 # ---------- вход по коду ----------
@@ -357,7 +346,6 @@ async def log_out(body: dict) -> dict:
 
 
 STEPS = {
-    "ping": ping,
     "code": send_code,
     "resend": resend_code,
     "sign": sign_in,
