@@ -633,6 +633,15 @@ aside #side-tools.open button{flex-direction:row;justify-content:flex-start;gap:
 aside #side-tools.open button{font-size:14px;min-height:40px;padding:8px 10px;flex:none}
 #u-dots{display:flex;flex-wrap:wrap;gap:6px}#u-dots>button{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:84px;padding:8px;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text);cursor:pointer}
 #u-dots>button.on{border-color:var(--accent);background:var(--accent-soft)}
+/* разделяем блоки, чтобы не сливались */
+aside{border-right:1px solid var(--border-strong)}
+#list .row{border-bottom:1px solid var(--border)}
+#acc-btn{border:1px solid var(--border-strong);background:var(--bg-elev);margin-top:6px}
+#acc-btn span{transition:transform .2s}#acc-btn[aria-expanded=true] span{transform:rotate(180deg)}
+aside #side-tools.open{border-color:var(--border-strong)}
+aside #side-tools.open button{color:var(--text)}
+#new-chat,#chat-search{border:1px solid var(--border-strong)}
+main .composer,#composer{border:1px solid var(--border-strong)}
 </style>
 </head>
 <body>
@@ -644,7 +653,6 @@ aside #side-tools.open button{font-size:14px;min-height:40px;padding:8px 10px;fl
   </button>
   <input class="chat-search" id="chat-search" placeholder="Поиск по чатам…" autocomplete="off">
   <div id="list"></div>
-  <input id="token" type="password" placeholder="Токен прокси" hidden>
   <nav id="side-tools">
 <button class="icon-btn" id="acc-item"><i><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg></i>Аккаунт</button>
     <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Память</button>
@@ -654,7 +662,7 @@ aside #side-tools.open button{font-size:14px;min-height:40px;padding:8px 10px;fl
     <button class="icon-btn" id="settings-btn" title="Настройки"><i><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg></i>Настройки</button>
     <button class="icon-btn" id="reload" title="Обновить модели"><i><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></i>Обновить</button>
   </nav>
-<button type="button" id="acc-btn" aria-expanded="false"><b>Я</b>Мой аккаунт<span>▴</span></button>
+<button type="button" id="acc-btn" aria-expanded="false"><b>Я</b>Мой аккаунт<span>▾</span></button>
 </aside>
 <div id="shade"></div>
 <div class="app">
@@ -772,6 +780,7 @@ aside #side-tools.open button{font-size:14px;min-height:40px;padding:8px 10px;fl
 
 </section>
 <section data-p="account" hidden>
+  <div class="setting-row"><input id="token" type="password" placeholder="Токен прокси" hidden></div>
   <div class="setting-row"><button class="ui-btn" id="fp-add">Добавить вход по отпечатку</button></div>
   <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
 
