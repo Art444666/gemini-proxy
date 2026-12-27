@@ -45,11 +45,9 @@ PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
 body{min-height:100vh;min-height:100dvh;display:flex;padding:24px 16px;background:radial-gradient(90% 60% at 50% 0,color-mix(in srgb,var(--accent) 20%,transparent),transparent 70%),var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,sans-serif}
 main{margin:auto;width:min(380px,100%)}
 header{text-align:center;margin-bottom:24px}
-header svg{width:120px;height:72px;overflow:visible;color:var(--accent)}
-.ink{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-dasharray:1;animation:ink 1.6s .2s ease-in-out both}
-.quill{fill:currentColor;animation:write 1.6s .2s ease-in-out both}
-@keyframes ink{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-@keyframes write{0%{transform:translate(-62px,4px) rotate(-8deg)}50%{transform:translate(-30px,-3px) rotate(6deg)}100%{transform:none}}
+header svg{width:60px;height:68px;overflow:visible;color:var(--accent)}
+.quill{fill:currentColor;transform-origin:50% 80%;animation:quill 2.4s ease-in-out infinite}
+@keyframes quill{0%,100%{transform:none}20%{transform:translate(-9px,3px) rotate(-16deg)}45%{transform:translate(2px,-5px) rotate(8deg)}65%{transform:translate(9px,1px) rotate(16deg)}85%{transform:translate(1px,-2px) rotate(-4deg)}}
 h1{font:400 34px/1.2 "Source Serif 4",Georgia,serif;letter-spacing:-.02em;margin-top:8px}
 header p{color:var(--mute)}
 .card{padding:20px;border:1px solid var(--border);border-radius:22px;background:color-mix(in srgb,var(--elev) 70%,transparent);box-shadow:0 20px 50px rgba(0,0,0,.4),inset 0 1px 0 color-mix(in srgb,var(--text) 7%,transparent)}
@@ -74,7 +72,7 @@ button:disabled{opacity:.6;cursor:wait}
 #msg:empty{display:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body><main>
-<header><svg viewBox="0 0 120 72" aria-hidden="true"><path class="ink" pathLength="1" d="M14 60C30 48 40 70 56 60S76 54 82 58"/><g class="quill"><path d="M112 4C86 6 72 24 76 44l-8 16 3 2 10-13c19 0 29-17 31-45z"/></g></svg>
+<header><svg viewBox="60 0 60 68" aria-hidden="true"><g class="quill"><path d="M112 4C86 6 72 24 76 44l-8 16 3 2 10-13c19 0 29-17 31-45z"/></g></svg>
 <h1>Gemini Chat</h1><p id="sub">С возвращением</p></header>
 <div class="card">
 <nav class="tabs"><button type="button" data-show="in">Вход</button><button type="button" data-show="up">Регистрация</button></nav>
