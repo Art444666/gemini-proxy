@@ -2673,8 +2673,11 @@ function applyRemote(data, meta, plugins) {
     }
   }
   delete meta.plugins
-  for (const item of JSON.parse(data.secrets?.v || '[]')) if (item.t > (tokenTimes()[item.name] || 0) && item.token !== undefined) setMcpToken(item.name, item.token, item.t)
-  if ((store.get('plugins') || '') === plugins && data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.() }
+  let refill = false
+  for (const item of JSON.parse(data.secrets?.v || '[]')) if (item.t > (tokenTimes()[item.name] || 0) && item.token !== undefined) { setMcpToken(item.name, item.token, item.t); refill = true }
+  if ((store.get('plugins') || '') !== plugins) scheduleSync()  // список менялся во время запроса: повторяем
+  else if (data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.(); refill = true }
+  if (refill) window.fillHelper?.()
   store.set('sync_meta', JSON.stringify(meta))
   $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
   if (!changed) return
@@ -3341,22 +3344,30 @@ function expandCommand(text) {
     return result
   }
 
+  const fill = (input, value) => {
+    if (input.value === (input.dataset.filled ?? input.value)) input.value = value
+    input.dataset.filled = value
+  }
   window.fillHelper = () => {
     for (const card of document.querySelectorAll('[data-helper]')) {
       const kind = card.dataset.helper, values = conf(kind)
-      for (const input of card.querySelectorAll('input')) input.value = values[input.id.slice(('as-' + kind + '-').length)] || ''
+      for (const input of card.querySelectorAll('input')) fill(input, values[input.id.slice(('as-' + kind + '-').length)] || '')
       const on = pluginApi_.all().some(p => p.builtin === kind && !p.off && !p.removed)
       card.querySelector('.set-state').textContent = on ? 'Включён' : 'Выключен'
     }
     paintTg()
     const v = conf('voice')
-    $('v-key').value = v.key || ''; $('v-voice').value = v.voice || ''; $('v-lang').value = v.lang || 'ru-RU'
+    fill($('v-key'), v.key || ''); fill($('v-voice'), v.voice || ''); fill($('v-lang'), v.lang || 'ru-RU')
   }
   for (const card of document.querySelectorAll('[data-helper]')) {
     const kind = card.dataset.helper, state = card.querySelector('.set-state')
     const save = () => {
       const values = {}
-      for (const input of card.querySelectorAll('input')) if (input.value.trim()) values[input.id.slice(('as-' + kind + '-').length)] = input.value.trim()
+      for (const input of card.querySelectorAll('input')) {
+        input.value = input.dataset.filled = input.value.trim()
+        if (input.value) values[input.id.slice(('as-' + kind + '-').length)] = input.value
+      }
+      if (!Object.keys(values).length && !mcpTokens()['assistant:' + kind]) return
       setMcpToken('assistant:' + kind, JSON.stringify(values)); scheduleSync()
     }
     card.querySelector('[data-act=save]').onclick = () => { save(); pluginApi_.put(plugin(kind, false)); state.textContent = 'Сохранено и включено' }
@@ -3372,7 +3383,8 @@ function expandCommand(text) {
   const tgCard = $('tg-card'), tgSay = text => { tgCard.querySelector('.set-state').textContent = text }
   const tgOn = () => pluginApi_.all().some(p => p.builtin === 'tguser' && !p.off && !p.removed)
   function paintTg() {
-    const c = conf('tguser')
+    const c = conf('tguser'), api = conf('tgapi')
+    for (const key of ['api_id', 'api_hash']) fill($('tg-' + key), api[key] || '')
     $('tg-login').hidden = !!c.box
     $('tg-actions').hidden = !c.box
     $('tg-code-box').hidden = !store.get('tg-pending')
@@ -3385,12 +3397,22 @@ function expandCommand(text) {
     return d
   }
   const tgForget = () => { setMcpToken('assistant:tguser', '{}'); pluginApi_.put(plugin('tguser', true)); scheduleSync() }
+  // набранное в полях важнее; пустые поля берут сохранённую пару
+  const tgApi = () => {
+    const api_id = $('tg-api_id').value.trim(), api_hash = $('tg-api_hash').value.trim()
+    return api_id || api_hash ? { api_id, api_hash } : { api_id: '', api_hash: '', ...conf('tgapi') }
+  }
+  const tgKeepApi = api => {  // только после того, как сервер и Telegram приняли пару
+    const old = conf('tgapi')
+    if (!api.api_id || (old.api_id === api.api_id && old.api_hash === api.api_hash)) return
+    setMcpToken('assistant:tgapi', JSON.stringify(api)); scheduleSync()
+  }
   let qrKey = '', qrRun = 0
   const tgEntered = d => {
     qrRun++; qrKey = ''
     store.del('tg-pending')
     $('tg-qr-box').hidden = $('tg-qr-pass').hidden = true
-    for (const input of $('tg-login').querySelectorAll('input')) input.value = ''
+    for (const input of $('tg-login').querySelectorAll('input')) input.value = input.dataset.filled = ''
     setMcpToken('assistant:tguser', JSON.stringify({ box: d.box, name: d.name }))
     pluginApi_.put(plugin('tguser', false)); scheduleSync(); paintTg()
   }
@@ -3419,7 +3441,9 @@ function expandCommand(text) {
       const run = ++qrRun
       $('tg-qr-box').hidden = $('tg-qr-pass').hidden = true
       tgSay('Проверяю связь…')
-      const d = await tgLogin({ step: 'qr_init', api_id: $('tg-api_id').value, api_hash: $('tg-api_hash').value })
+      const api = tgApi()
+      const d = await tgLogin({ step: 'qr_init', ...api })
+      tgKeepApi(api)
       if (run !== qrRun) return
       qrKey = d.qr_pending
       $('tg-qr').src = d.qr_image; $('tg-qr').hidden = false; $('tg-qr-box').hidden = false
@@ -3434,7 +3458,9 @@ function expandCommand(text) {
     },
     async code() {
       tgSay('Отправляю код…')
-      const d = await tgLogin({ step: 'code', api_id: $('tg-api_id').value, api_hash: $('tg-api_hash').value, phone: $('tg-phone').value })
+      const api = tgApi()
+      const d = await tgLogin({ step: 'code', ...api, phone: $('tg-phone').value })
+      tgKeepApi(api)
       store.set('tg-pending', d.pending)
       $('tg-code-box').hidden = false; $('tg-pass-box').hidden = true; $('tg-code').value = $('tg-password').value = ''
       tgSay(d.in_app ? 'Код пришёл сообщением в самом Telegram' : 'Код отправлен по SMS')
@@ -3535,7 +3561,12 @@ function expandCommand(text) {
   }
   $('v-stop').onclick = stop
   $('v-orb').onclick = () => { if (!currentChat?.running) listen() }
-  const saveVoice = () => { setMcpToken('assistant:voice', JSON.stringify({ key: $('v-key').value.trim(), voice: $('v-voice').value.trim(), lang: $('v-lang').value })); scheduleSync() }
+  const saveVoice = () => {
+    for (const id of ['v-key', 'v-voice', 'v-lang']) $(id).value = $(id).dataset.filled = $(id).value.trim()
+    const v = { key: $('v-key').value, voice: $('v-voice').value, lang: $('v-lang').value }
+    if (!v.key && !v.voice && v.lang === 'ru-RU' && !mcpTokens()['assistant:voice']) return
+    setMcpToken('assistant:voice', JSON.stringify(v)); scheduleSync()
+  }
   $('v-save').onclick = () => { saveVoice(); alert('Голос сохранён') }
   $('v-test').onclick = async () => {
     saveVoice(); unlock()
