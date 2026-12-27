@@ -1,6 +1,7 @@
-"""Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта."""
+\"\"\"Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта.\"\"\"
 import asyncio
 import base64
+import copy
 import email
 import imaplib
 import json
@@ -180,13 +181,56 @@ GROUPS = {"mail_list": mail, "mail_read": mail, "mail_send": mail, "telegram_mes
           "telegram_send": telegram, "github_get": github, "github_change": github, "github_save_file": github}
 
 
+def _trim_result(result, limit: int = LIMIT) -> str:
+    def size(obj):
+        return len(json.dumps(obj, ensure_ascii=False))
+    if size(result) <= limit:
+        return json.dumps(result, ensure_ascii=False)
+    
+    trimmed = copy.deepcopy(result)
+
+    def shorten_strings(obj):
+        if isinstance(obj, dict):
+            for k, v in list(obj.items()):
+                if k in ("text", "last", "message") and isinstance(v, str):
+                    obj[k] = v[:100] + "…"
+                else:
+                    shorten_strings(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                shorten_strings(item)
+
+    shorten_strings(trimmed)
+    if size(trimmed) <= limit:
+        return json.dumps(trimmed, ensure_ascii=False)
+
+    def drop_from_lists(obj):
+        if isinstance(obj, dict):
+            for v in obj.values():
+                drop_from_lists(v)
+        elif isinstance(obj, list):
+            while len(obj) > 1 and size(trimmed) > limit:
+                obj.pop()
+            for item in obj:
+                drop_from_lists(item)
+
+    drop_from_lists(trimmed)
+    if size(trimmed) <= limit:
+        return json.dumps(trimmed, ensure_ascii=False)
+
+    trimmed_size = size(trimmed)
+    return json.dumps({"error": "response too large",
+                       "size": trimmed_size, "limit": limit},
+                      ensure_ascii=False)
+
+
 async def run_tool(tool: str, args: dict, conf: dict, confirmed: str = "") -> str:
     if tool in telegram_user.READ | telegram_user.WRITE:
         result = await telegram_user.run(tool, args, conf, confirmed)
-        return json.dumps(result, ensure_ascii=False)[:LIMIT]
+        return _trim_result(result)
     async with httpx.AsyncClient(timeout=30) as client:
         result = await GROUPS[tool](client, tool, args, conf)
-    return json.dumps(result, ensure_ascii=False)[:LIMIT]
+    return _trim_result(result)
 
 
 async def assistant_handler(request: Request):
@@ -236,7 +280,7 @@ async def start_telegram_bot_poller(conf: dict):
             try:
                 resp = await client.get(f"{base}/getUpdates", params={"offset": offset, "timeout": 20})
                 data = resp.json()
-                if data.get("ok") and data.get("result"):
+                if data.get("ok") and data.get("result")}:
                     for update in data["result"]:
                         offset = update["update_id"] + 1
                         msg = update.get("message")
