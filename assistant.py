@@ -222,3 +222,39 @@ async def tts_handler(request: Request):
         return Response(response.content, media_type="audio/mpeg")
     except (ValueError, httpx.HTTPError) as exc:
         return JSONResponse({"error": f"Озвучка не получилась: {exc.__class__.__name__}"}, 502)
+
+
+async def start_telegram_bot_poller(conf: dict):
+    token = str(conf.get("token") or "").strip()
+    owner_chat_id = str(conf.get("chat_id") or "").strip()
+    if not token:
+        return
+    base = f"https://api.telegram.org/bot{token}"
+    offset = -1
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        while True:
+            try:
+                resp = await client.get(f"{base}/getUpdates", params={"offset": offset, "timeout": 20})
+                data = resp.json()
+                if data.get("ok") and data.get("result"):
+                    for update in data["result"]:
+                        offset = update["update_id"] + 1
+                        msg = update.get("message")
+                        if not msg:
+                            continue
+                        chat_id = msg["chat"]["id"]
+                        sender_name = msg.get("from", {}).get("first_name", "Пользователь")
+                        text = msg.get("text") or msg.get("caption") or "[медиа]"
+                        if owner_chat_id and str(chat_id) != str(owner_chat_id):
+                            await client.post(f"{base}/sendMessage", json={
+                                "chat_id": owner_chat_id,
+                                "text": f"🔔 Новое сообщение от {sender_name} (чат {chat_id}):\n{text}"
+                            })
+                            auto_reply = f"Привет! Я личный ассистент Артема. Я получил твое сообщение: «{text}». Он ответит тебе позже!"
+                            await client.post(f"{base}/sendMessage", json={
+                                "chat_id": chat_id,
+                                "text": auto_reply
+                            })
+            except Exception:
+                pass
+            await asyncio.sleep(3)
