@@ -9,13 +9,14 @@ from cryptography.fernet import Fernet, InvalidToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from accounts import OWNER
 from auth import SEAL_KEY
 
 TOKEN = os.environ.pop("GITHUB_DB_TOKEN", "").strip()
 REPO = os.getenv("GITHUB_DB_REPO", "").strip() or "Art444666/database"
 API = "https://api.github.com"
 FILE = pathlib.Path(os.environ["SYNC_FILE"]) if os.getenv("SYNC_FILE") else None
-MEMORY = {}  # без базы: файл в /tmp прочитала бы песочница
+MEMORY = {}  # id аккаунта -> данные; без базы: файл в /tmp прочитала бы песочница
 MAX_BYTES = 20 * 1024 * 1024
 LOCK = asyncio.Lock()
 CIPHER = Fernet(base64.urlsafe_b64encode(SEAL_KEY))
@@ -77,10 +78,15 @@ def merge(old, new):
     return result
 
 
-async def update_github(incoming):
+def github_path(uid):
+    """Данные, что были до аккаунтов, остаются в корне и принадлежат владельцу."""
+    return "sync.json" if uid == OWNER else f"users/{uid}/sync.json"
+
+
+async def update_github(incoming, uid):
     headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
-    url = f"{API}/repos/{REPO}/contents/sync.json"
+    url = f"{API}/repos/{REPO}/contents/{github_path(uid)}"
     async with httpx.AsyncClient(headers=headers, timeout=30) as client:
         for _ in range(3):
             old, sha = {}, None
@@ -108,24 +114,28 @@ async def update_github(incoming):
         response.raise_for_status()
 
 
-def update_file(incoming):
+def update_file(incoming, uid):
     if FILE is None:
-        MEMORY.update(merge(MEMORY, incoming))
-        return dict(MEMORY)
+        MEMORY[uid] = merge(MEMORY.get(uid, {}), incoming)
+        return dict(MEMORY[uid])
+    path = FILE if uid == OWNER else FILE.with_name(f"{FILE.stem}-{uid}{FILE.suffix}")
     try:
-        old = unseal(json.loads(FILE.read_text("utf-8")))
+        old = unseal(json.loads(path.read_text("utf-8")))
     except (OSError, ValueError):
         old = {}
     result = merge(old, incoming)
-    temp = FILE.with_suffix(".tmp")
+    temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(seal(result), ensure_ascii=False), "utf-8")
-    temp.replace(FILE)
+    temp.replace(path)
     return result
 
 
 async def sync_handler(request: Request):
     if not request.scope.get("app_session"):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
+    uid = request.scope["account"]
+    if request.headers.get("x-account") != uid:  # вкладка другого аккаунта не должна смешать данные
+        return JSONResponse({"error": "Аккаунт сменился, обновите страницу"}, 409)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -138,7 +148,7 @@ async def sync_handler(request: Request):
         return JSONResponse({"error": "Неверный JSON"}, 400)
     try:
         async with LOCK:
-            result = await update_github(incoming) if TOKEN else update_file(incoming)
+            result = await update_github(incoming, uid) if TOKEN else update_file(incoming, uid)
     except Exception as exc:
         status = getattr(getattr(exc, "response", None), "status_code", "")
         print("[sync]", exc.__class__.__name__, status)

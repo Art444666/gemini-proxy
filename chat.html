@@ -625,7 +625,7 @@ aside{background:var(--glass-side);border-right-color:var(--line)}
 .dots[data-dots=feather]::after{content:"";position:absolute;left:4px;top:calc(50% - 9px);width:18px;height:18px;background:var(--dot-c,var(--text-mute));animation:dQuill 3s infinite both;-webkit-mask:var(--quill) center/contain no-repeat;mask:var(--quill) center/contain no-repeat}
 :root{--quill:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M22 2C12 2 6 8 6 16l-4 6 2 1 4-5c9 0 13-6 14-16z'/%3E%3C/svg%3E")}
 #acc-btn{display:flex;align-items:center;gap:10px;width:100%;padding:10px;border:0;border-radius:12px;background:none;color:var(--text);font:inherit;cursor:pointer;flex-shrink:0}
-#acc-btn:hover{background:var(--bg-hover)}#acc-btn b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--bg)}#acc-btn span{margin-left:auto}
+#acc-btn em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#acc-btn:hover{background:var(--bg-hover)}#acc-btn b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--bg)}#acc-btn span{margin-left:auto}
 aside #side-tools{display:none}
 aside #side-tools.open{display:flex;flex-direction:column;align-items:stretch;gap:2px;margin-bottom:4px;padding:6px;border:1px solid var(--border);border-radius:14px;background:var(--bg-elev);flex-shrink:0;animation:rise .18s}
 aside #side-tools.open button{flex-direction:row;justify-content:flex-start;gap:10px;width:100%}
@@ -668,7 +668,7 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
     <button class="icon-btn" id="settings-btn" title="Настройки"><i><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg></i>Настройки</button>
     <button class="icon-btn" id="reload" title="Обновить модели"><i><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></i>Обновить</button>
   </nav>
-<button type="button" id="acc-btn" aria-expanded="false"><b>Я</b>Мой аккаунт<span>▾</span></button>
+<button type="button" id="acc-btn" aria-expanded="false"><b>Я</b><em id="acc-name-label">Мой аккаунт</em><span>▾</span></button>
 </aside>
 <div id="shade"></div>
 <div class="app">
@@ -786,9 +786,13 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
 
 </section>
 <section data-p="account" hidden>
+  <div class="setting-row"><label for="acc-name">Имя</label><input id="acc-name" maxlength="24" autocomplete="username"><button type="button" class="ui-btn" id="acc-rename">Переименовать</button></div>
+  <div class="setting-row"><input id="acc-old" type="password" placeholder="Старый пароль" autocomplete="current-password"><input id="acc-new" type="password" placeholder="Новый пароль, от 8 символов" autocomplete="new-password" maxlength="128"><button type="button" class="ui-btn" id="acc-pass">Сменить пароль</button></div>
+  <div class="setting-help" id="acc-msg" role="status"></div>
+  <div class="setting-help" id="acc-invite" hidden></div>
   <div class="setting-row"><input id="token" type="password" placeholder="Токен прокси" hidden></div>
   <div class="setting-row"><button class="ui-btn" id="fp-add">Добавить вход по отпечатку</button></div>
-  <form class="setting-row" method="post" action="/logout"><button class="ui-btn">Выйти из аккаунта</button></form>
+  <form class="setting-row" method="post" action="/logout" onsubmit="try { localStorage.setItem('locked', Date.now()) } catch {}"><button class="ui-btn">Выйти из аккаунта</button></form>
 
 </section>
 </div></div>
@@ -831,10 +835,13 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
 </div>
 
 <script>
+const ACCOUNT = /*account*/null || { id: 'owner', name: '' }
+// у каждого аккаунта своё место в браузере; владельцу остаётся всё, что было раньше
+const PREFIX = ACCOUNT.id === 'owner' ? '' : 'u:' + ACCOUNT.id + ':'
 const store = {
-  get(k) { try { return localStorage.getItem(k) } catch { return null } },
-  set(k, v) { try { localStorage.setItem(k, v) } catch {} },
-  del(k) { try { localStorage.removeItem(k) } catch {} },
+  get(k) { try { return localStorage.getItem(PREFIX + k) } catch { return null } },
+  set(k, v) { try { localStorage.setItem(PREFIX + k, v) } catch {} },
+  del(k) { try { localStorage.removeItem(PREFIX + k) } catch {} },
 }
 const $ = id => document.getElementById(id)
 const el = (tag, props) => Object.assign(document.createElement(tag), props)
@@ -2609,7 +2616,7 @@ function trackChanges(kept) {
     const chat = chats.find(c => c.id === item.id)
     if (chat) chat.updated = now
   }
-  for (const id of [...seen.keys()]) if (!ids.has(id)) { seen.delete(id); deleted[id] = now; fetch('/share/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}) }
+  for (const id of [...seen.keys()]) if (!ids.has(id)) { seen.delete(id); deleted[id] = now; fetch('/share/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'X-Account': ACCOUNT.id } }).catch(() => {}) }
   store.set('deleted', JSON.stringify(deleted))
 }
 
@@ -2629,7 +2636,8 @@ async function syncNow() {
     const times = tokenTimes()
     const secrets = { v: JSON.stringify(Object.entries(mcpTokens()).map(([name, token]) => ({ name, token, t: times[name] || 1 }))), t: 0 }
     const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
-    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chats: local, deleted, ...meta, plugins: { v: plugins, t: 0 }, secrets }) })
+    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ chats: local, deleted, ...meta, plugins: { v: plugins, t: 0 }, secrets }) })
+    if (response.status === 409) return location.reload()
     if (!response.ok) throw new Error(response.status)
     applyRemote(await response.json(), meta, plugins)
   } catch (error) {
@@ -2719,7 +2727,10 @@ try {
     try {
       const r = await fetch('/touch', { method: 'POST' })
       if (r.status === 401) return lock()
-      if (r.ok) idle = (await r.json()).idle * 1000
+      if (!r.ok) return
+      const data = await r.json()
+      if (data.account !== ACCOUNT.id) return leave()
+      idle = data.idle * 1000
     } catch {}
   }
   const expired = () => Date.now() - last() > idle
@@ -2753,14 +2764,14 @@ try {
     // Поле пароля вместо prompt(), чтобы пароль не был виден на экране
     let input = document.getElementById('fp-pass')
     if (!input) {
-      input = Object.assign(document.createElement('input'), { id: 'fp-pass', type: 'password', placeholder: 'Пароль сайта, затем нажми ещё раз' })
+      input = Object.assign(document.createElement('input'), { id: 'fp-pass', type: 'password', placeholder: 'Пароль аккаунта, затем нажми ещё раз' })
       button.before(input); input.focus(); return
     }
     try {
       const { challenge } = await post('/passkey/register/options', { password: input.value })
       const c = await navigator.credentials.create({ publicKey: {
         challenge: dec(challenge), rp: { name: 'Gemini Chat' },
-        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'owner', displayName: 'Владелец' },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: ACCOUNT.name || 'owner', displayName: ACCOUNT.name || 'Владелец' },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
         authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }
       } })
@@ -3049,7 +3060,7 @@ function refreshCommands() {
 async function shareChat(on) {
   if (!currentChat) return
   try {
-    const r = await fetch('/share/' + encodeURIComponent(currentChat.id), { method: on ? 'PUT' : 'DELETE', headers: { 'Content-Type': 'application/json' }, body: on ? JSON.stringify({ title: currentChat.title, messages: currentChat.messages.filter(m => !m.compact).map(m => ({ role: m.role, content: m.content })) }) : undefined })
+    const r = await fetch('/share/' + encodeURIComponent(currentChat.id), { method: on ? 'PUT' : 'DELETE', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: on ? JSON.stringify({ title: currentChat.title, messages: currentChat.messages.filter(m => !m.compact).map(m => ({ role: m.role, content: m.content })) }) : undefined })
     if (!r.ok) throw new Error((await r.json()).error)
     if (!on) return alert('Ссылка отключена')
     const url = location.origin + (await r.json()).url
@@ -3538,6 +3549,38 @@ const accMenu = open => { $('side-tools').classList.toggle('open', open); $('acc
 $('acc-btn').addEventListener('click', e => { e.stopPropagation(); accMenu(!$('side-tools').classList.contains('open')) })
 $('side-tools').addEventListener('click', e => { if (e.target.closest('button')) accMenu(false) })
 document.addEventListener('keydown', e => { if (e.key === 'Escape') accMenu(false) })
+// аккаунт: имя на кнопке, переименование, пароль, код приглашения
+const showName = name => {
+  ACCOUNT.name = name
+  $('acc-name').value = name
+  if (!name) return
+  $('acc-btn').querySelector('b').textContent = [...name][0].toUpperCase()
+  $('acc-name-label').textContent = name
+}
+showName(ACCOUNT.name)
+const accPost = async (url, data, done) => {
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify(data) })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error || r.status)
+    $('acc-msg').textContent = done(j)
+  } catch (error) { $('acc-msg').textContent = error.message }
+}
+$('acc-rename').onclick = () => accPost('/account/rename', { name: $('acc-name').value }, j => { showName(j.name); return 'Имя изменено' })
+$('acc-pass').onclick = () => accPost('/account/password', { old: $('acc-old').value, new: $('acc-new').value }, () => {
+  $('acc-old').value = $('acc-new').value = ''
+  return 'Пароль изменён. На других устройствах нужно войти заново, отпечаток добавить снова'
+})
+$('settings-btn').addEventListener('click', async () => {
+  $('acc-msg').textContent = ''
+  try {
+    const info = await (await fetch('/account')).json()
+    if (info.id !== ACCOUNT.id) return
+    showName(info.name)
+    $('acc-invite').hidden = !info.invite
+    if (info.invite) $('acc-invite').textContent = 'Код приглашения для регистрации: ' + info.invite + '. Аккаунты: ' + info.users.join(', ')
+  } catch {}
+})
 $('acc-item').addEventListener('click', () => { $('settings-btn').click(); [...document.querySelectorAll('.set-nav [data-pane]')].find(b => b.textContent.trim() === 'Аккаунт')?.click() })
 </script>
 </body>

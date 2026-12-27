@@ -50,16 +50,17 @@ def unseal(key: bytes, blob: str) -> bytes:
     return unb64(body)
 
 
-def register(key: bytes, data: dict, host: str) -> str:
+def register(key: bytes, data: dict, host: str, uid: str, version: int) -> str:
     result = verify_registration_response(
-        credential=data["credential"], expected_challenge=take_challenge(data["challenge"], "register"),
+        credential=data["credential"], expected_challenge=take_challenge(data["challenge"], "register:" + uid),
         expected_rp_id=host.split(":")[0], expected_origin="https://" + host, require_user_verification=True)
     # id входит в подписанные данные, чтобы его нельзя было подменить
-    return seal(key, json.dumps([b64(result.credential_id), b64(result.credential_public_key)]).encode())
+    return seal(key, json.dumps([b64(result.credential_id), b64(result.credential_public_key), uid, version]).encode())
 
 
-def login(key: bytes, data: dict, host: str) -> None:
-    credential_id, public_key = json.loads(unseal(key, data["passkey"]))
+def login(key: bytes, data: dict, host: str):
+    """(id аккаунта, версия пароля)."""
+    credential_id, public_key, *account = json.loads(unseal(key, data["passkey"]))
     if data["credential"]["id"] != credential_id:
         raise ValueError("id")
     verify_authentication_response(
@@ -67,3 +68,5 @@ def login(key: bytes, data: dict, host: str) -> None:
         expected_rp_id=host.split(":")[0], expected_origin="https://" + host,
         credential_public_key=unb64(public_key), credential_current_sign_count=0,
         require_user_verification=True)
+    # отпечаток, добавленный до аккаунтов, принадлежит владельцу
+    return tuple(account) if account else ("owner", 0)
