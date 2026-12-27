@@ -81,14 +81,33 @@ encrypted in the database repo with a key derived from `APP_PASSWORD`.
 
 ## Assistant plugins
 
-Mail, Telegram and GitHub are built-in example plugins, off by default. Fill them in under
+Mail, Telegram bot, your own Telegram account and GitHub are built-in plugins, off by default. Fill them in under
 Settings → Помощник. Sending and changing anything asks for confirmation in the browser.
 Mail is read over IMAP with an app password. Render's free plan blocks SMTP ports, so
 sending goes through your own Google Apps Script web app (the code is in the settings).
 
+## Your Telegram account (Telethon)
+
+A user client (MTProto), not a bot: list chats and unread, read and search messages, and,
+after a confirmation in the browser, send, edit, delete, join, leave and mark as read.
+
+1. Open <https://my.telegram.org>, sign in with your phone number, choose
+   *API development tools*, create an app and copy `api_id` and `api_hash`.
+2. In the chat: Settings → Помощник → Мой Telegram. Enter both and your phone
+   (`+375...`), press *Получить код*, type the code Telegram sends you, then your
+   two-step password if you have one.
+
+The session gives full access to the account. The server encrypts it (key derived from
+`APP_PASSWORD` and `SESSION_SECRET`) before it reaches the browser or the sync database;
+changing either means signing in again. *Выйти из Telegram* revokes the session.
+
+Limits: one chat per action, 5 actions per minute and 30 per hour, no automatic retry after
+`FloodWait`. Telegram may restrict accounts that automate spam. Message text that the model
+reads is untrusted; turn web search off while working with private chats.
+
 ## Voice mode
 
-The 🎧 button starts a conversation: the browser's speech recognition (Google in Chrome)
+The headphones button starts a conversation: the browser's speech recognition (Google in Chrome)
 listens, Fish Audio (`/tts`) speaks. Set the key in Settings → Голос or `FISH_API_KEY`;
 `FISH_MODEL` defaults to `s2.1-pro-free`.
 
@@ -97,6 +116,12 @@ listens, Fish Audio (`/tts`) speaks. Set the key in Settings → Голос or `
 With `GITHUB_DB_TOKEN` set, files in the sandbox folder are saved to `sandbox.zip` in
 the database repo and restored after a restart. Limits: 5 MB per file, 20 MB in total,
 8 MB archived. `node_modules`, virtualenvs and caches are not saved.
+
+## Reasoning stays out of answers
+
+The web chat sends `quiet_tools: true`. Text that the model writes right before a tool call
+("Let me check...") goes to the reasoning block instead of the answer (`narration.py`).
+API clients are not affected.
 
 ## Plugin hooks
 

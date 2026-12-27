@@ -17,8 +17,10 @@ import pathlib
 import httpx
 from auth import API_TOKEN, AuthGate
 import sync_store
+from narration import Narration
 import compact
 from assistant import assistant_handler, tts_handler
+from telegram_user import login_handler as telegram_login_handler
 import sandbox_store
 import share
 import websearch
@@ -571,6 +573,7 @@ async def consume_native(stream_id: str, body: dict):
             for key in keys:
                 if st.get("cancelled"):
                     return
+                quiet = None
                 try:
                     async with client.stream("POST", url, json=native,
                         headers={"x-goog-api-key": key, "Content-Type": "application/json"}) as resp:
@@ -586,6 +589,14 @@ async def consume_native(stream_id: str, body: dict):
                         pending_sig = None
                         done_emitted = False
                         last_usage = None
+                        quiet = Narration(bool(st.get("quiet") and native.get("tools")))
+
+                        def send(deltas):
+                            nonlocal emitted_any
+                            for d in deltas:
+                                emit_delta(st, d)
+                                emitted_any = True
+
                         async for line in resp.aiter_lines():
                             if st.get("cancelled"):
                                 return
@@ -624,8 +635,7 @@ async def consume_native(stream_id: str, body: dict):
                                     delta = {"content": part["text"]}
                                     if sig:
                                         delta["thought_signature"] = sig
-                                    emit_delta(st, delta)
-                                    emitted_any = True
+                                    send(quiet.text(delta))
                                 elif part.get("functionCall"):
                                     fc = part["functionCall"] or {}
                                     tid = f"call_{uuid.uuid4().hex[:12]}"
@@ -637,6 +647,7 @@ async def consume_native(stream_id: str, body: dict):
                                     eff_sig = sig
                                     if eff_sig:
                                         call_obj["extra_content"] = {"google": {"thought_signature": eff_sig}}
+                                    send(quiet.call())
                                     emit_delta(st, {"tool_calls": [call_obj]})
                                     emitted_any = True
                                     tool_index += 1
@@ -645,6 +656,7 @@ async def consume_native(stream_id: str, body: dict):
                                 last_usage = um
                             fr = cand.get("finishReason")
                             if fr and not done_emitted:
+                                send(quiet.flush())
                                 fr_str = "stop" if fr == "STOP" else ("length" if fr == "MAX_TOKENS" else str(fr).lower())
                                 emit_delta(st, {}, finish=fr_str)
                                 if last_usage:
@@ -652,6 +664,7 @@ async def consume_native(stream_id: str, body: dict):
                                     last_usage = None
                                 emitted_any = True
                                 done_emitted = True
+                        send(quiet.flush())
                         if last_usage:
                             emit_usage(st, last_usage)
                             last_usage = None
@@ -662,6 +675,8 @@ async def consume_native(stream_id: str, body: dict):
                     raise
                 except httpx.HTTPError as exc:
                     if emitted_any:
+                        if quiet:
+                            send(quiet.flush())
                         emit_error(st, f"Stream error: {exc.__class__.__name__}")
                         return
                     last_status, last_text = 502, str(exc)
@@ -775,10 +790,11 @@ async def consume_compat(stream_id: str, body: dict, candidates):
         await asyncio.sleep(wait_s)
 
 
-async def run_chat_worker(stream_id: str, body: dict, primary: str, candidates):
+async def run_chat_worker(stream_id: str, body: dict, primary: str, candidates, quiet: bool = False):
     st = STREAM_STORE.get(stream_id)
     if not st:
         return
+    st["quiet"] = quiet
     try:
         if supports_thinking(primary):
             try:
@@ -1350,6 +1366,8 @@ async def chat_handler(request: Request):
         return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
 
     stream = body.get("stream") is True
+    # только веб-чат просит убирать мысли вслух; в Google это поле не уходит
+    quiet = body.pop("quiet_tools", None) is True
     model = str(body.get("model") or "")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
@@ -1358,7 +1376,7 @@ async def chat_handler(request: Request):
         stream_id = request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex
         st, created = register_stream(stream_id)
         if created:
-            task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates))
+            task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates, quiet))
             STREAM_TASKS[stream_id] = task
         return stream_attach_response(stream_id, from_=0)
 
@@ -1445,6 +1463,7 @@ app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
 app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/assistant", assistant_handler, methods=["POST"])
 app.add_api_route("/tts", tts_handler, methods=["POST"])
+app.add_api_route("/telegram/login", telegram_login_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/v1/models", models_handler, methods=["GET"])

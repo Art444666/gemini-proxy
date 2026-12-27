@@ -1,4 +1,4 @@
-"""Помощник: почта, Telegram, GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта."""
+"""Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта."""
 import asyncio
 import base64
 import email
@@ -13,6 +13,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+import telegram_user
 from plugins import check_public
 from websearch import page_text
 
@@ -179,7 +180,10 @@ GROUPS = {"mail_list": mail, "mail_read": mail, "mail_send": mail, "telegram_mes
           "telegram_send": telegram, "github_get": github, "github_change": github, "github_save_file": github}
 
 
-async def run_tool(tool: str, args: dict, conf: dict) -> str:
+async def run_tool(tool: str, args: dict, conf: dict, confirmed: str = "") -> str:
+    if tool in telegram_user.READ | telegram_user.WRITE:
+        result = await telegram_user.run(tool, args, conf, confirmed)
+        return json.dumps(result, ensure_ascii=False)[:LIMIT]
     async with httpx.AsyncClient(timeout=30) as client:
         result = await GROUPS[tool](client, tool, args, conf)
     return json.dumps(result, ensure_ascii=False)[:LIMIT]
@@ -190,7 +194,8 @@ async def assistant_handler(request: Request):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
     try:
         body = await request.json()
-        text = await run_tool(str(body["tool"]), dict(body.get("args") or {}), dict(body.get("conf") or {}))
+        text = await run_tool(str(body["tool"]), dict(body.get("args") or {}), dict(body.get("conf") or {}),
+                              str(body.get("confirmed") or ""))
         return JSONResponse({"result": text})
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
