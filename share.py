@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 import sync_store
+from accounts import OWNER
 from auth import SEAL_KEY
 
 MEMORY = {}
@@ -83,7 +84,12 @@ async def view(request: Request):
 async def change(request: Request):
     if not request.scope.get("app_session"):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
-    sid = share_id(request.path_params["chat_id"])
+    uid = request.scope["account"]
+    if request.headers.get("x-account") != uid:
+        return JSONResponse({"error": "Аккаунт сменился, обновите страницу"}, 409)
+    chat_id = request.path_params["chat_id"]
+    # у владельца id ссылки прежний, чтобы старые ссылки работали
+    sid = share_id(chat_id if uid == OWNER else f"{uid}/{chat_id}")
     data = None
     if request.method == "PUT":
         raw = await request.body()

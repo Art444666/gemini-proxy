@@ -62,6 +62,17 @@ The built-in chat page offers model selection, a sandbox (`run_bash`), web searc
 plugins, cross-device sync (`GITHUB_DB_TOKEN`, `GITHUB_DB_REPO`) and password or
 fingerprint login.
 
+## Accounts
+
+Sign in with a name and password. `users.json` in the database repo keeps scrypt hashes.
+
+- The owner account (`OWNER_NAME`, default `1f`) keeps all data that existed before accounts.
+  Its password is `OWNER_PASSWORD` (falls back to `APP_PASSWORD`) until changed in the chat.
+- Registration needs an invite code: the owner sees it in Settings → Аккаунт, or set `INVITE_CODE`.
+- Other accounts store chats in `users/<id>/`. They have no sandbox: it runs commands on the server.
+- All accounts share the server's Gemini keys. `APP_PASSWORD` must stay set: stored tokens are
+  encrypted with a key derived from it.
+
 ## History compaction
 
 In the web chat, type `/compact` (or `/compact what to keep`) to summarize the session by hand.

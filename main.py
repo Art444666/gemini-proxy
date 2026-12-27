@@ -16,6 +16,7 @@ import tempfile
 import pathlib
 import httpx
 from auth import API_TOKEN, AuthGate
+import accounts
 import sync_store
 from narration import Narration
 import compact
@@ -109,7 +110,8 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
-                b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY")
+                b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY",
+                b"OWNER_PASSWORD", b"INVITE_CODE")
 SANDBOX_LEAK = False
 
 
@@ -186,6 +188,16 @@ def guard(request: Request):
     if not hmac.compare_digest(auth_token(request).encode(), expected.encode()):
         return error_response("Invalid API key provided.", 401, "invalid_request_error", "invalid_api_key")
     return None
+
+
+def owner_only_blocked(request: Request) -> bool:
+    """Песочница исполняет команды на сервере и не разделена: только владелец (или API-токен)."""
+    return request.scope.get("account") not in (None, accounts.OWNER)
+
+
+def stream_key(request: Request, stream_id: str) -> str:
+    """Потоки разных аккаунтов не пересекаются."""
+    return f"{request.scope.get('account') or accounts.OWNER}:{stream_id}"
 
 
 def upstream_headers(key: str, stream: bool = False):
@@ -330,13 +342,13 @@ def stream_attach_response(stream_id: str, from_: int = 0):
 
 
 @app.get("/stream/attach/{stream_id}")
-async def stream_attach(stream_id: str, from_: int = 0):
-    return stream_attach_response(stream_id, from_)
+async def stream_attach(request: Request, stream_id: str, from_: int = 0):
+    return stream_attach_response(stream_key(request, stream_id), from_)
 
 
 @app.get("/stream/status/{stream_id}")
-async def stream_status(stream_id: str):
-    st = STREAM_STORE.get(stream_id)
+async def stream_status(request: Request, stream_id: str):
+    st = STREAM_STORE.get(stream_key(request, stream_id))
     if not st:
         return error_response("Stream not found.", 404, "api_error", "stream_not_found")
     return {"done": st["done"], "chunks": len(st["chunks"]), "created": st["created"],
@@ -344,7 +356,8 @@ async def stream_status(stream_id: str):
 
 
 @app.post("/stream/cancel/{stream_id}")
-async def stream_cancel(stream_id: str):
+async def stream_cancel(request: Request, stream_id: str):
+    stream_id = stream_key(request, stream_id)
     st = STREAM_STORE.get(stream_id)
     if st:
         st["cancelled"] = True
@@ -899,8 +912,8 @@ async def health(request: Request):
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
         "default_model": GEMINI_DEFAULT_MODEL,
-        "sandbox": not SANDBOX_LEAK,
-        "local_sandbox": not SANDBOX_LEAK,
+        "sandbox": not SANDBOX_LEAK and not owner_only_blocked(request),
+        "local_sandbox": not SANDBOX_LEAK and not owner_only_blocked(request),
         "database": bool(sync_store.TOKEN),
         "native_thinking": True,
         "stream_attach": True,
@@ -1108,6 +1121,8 @@ async def sandbox_run(request: Request):
         return blocked
     if SANDBOX_LEAK:
         return error_response("Песочница отключена: из неё видны секреты сервера.", 403)
+    if owner_only_blocked(request):
+        return error_response("Песочница доступна только владельцу сайта.", 403)
     try:
         body = await request.json()
     except Exception as exc:
@@ -1148,8 +1163,13 @@ async def sandbox_run(request: Request):
 
 
 @app.get("/chat")
-async def chat_page():
-    return Response(CHAT_PAGE, media_type="text/html; charset=utf-8")
+async def chat_page(request: Request):
+    uid = request.scope.get("account")
+    page = CHAT_PAGE
+    if uid:  # страница знает аккаунт сразу: от него зависит, какое локальное хранилище читать
+        account = json.dumps({"id": uid, "name": accounts.USERS[uid]["name"]}).replace("<", "\\u003c")
+        page = page.replace(b"/*account*/null", account.encode(), 1)
+    return Response(page, media_type="text/html; charset=utf-8")
 
 
 # ============ Multimodal normalization ============
@@ -1373,7 +1393,7 @@ async def chat_handler(request: Request):
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
     if stream:
-        stream_id = request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex
+        stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
             task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates, quiet))
