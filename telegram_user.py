@@ -12,15 +12,16 @@
 Сессия попадает в браузер и базу только зашифрованной ключом сервера.
 """
 import asyncio
-import base64
 import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
+import segno
 from cryptography.fernet import InvalidToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -66,11 +67,11 @@ def unpack(box) -> dict:
         raise ValueError("Вход в Telegram не выполнен: Настройки → Помощник")
 
 
-def make_client(session: str, api_id: int, api_hash: str):
+def make_client(session: str, api_id: int, api_hash: str, updates: bool = False):
     return TelegramClient(
         StringSession(session), api_id, api_hash,
         flood_sleep_threshold=30,
-        receive_updates=False,
+        receive_updates=updates,
         connection_retries=2,
         timeout=15,
         device_model="Desktop",
@@ -259,60 +260,93 @@ async def sign_in(body: dict) -> dict:
 
 
 # ---------- вход по QR ----------
+# Telegram сообщает о сканировании только по открытому соединению,
+# поэтому клиент живёт в фоновой задаче, а браузер спрашивает статус.
+_QR: dict[str, dict] = {}
+
+
+def qr_image(url: str) -> str:
+    return segno.make(url).svg_data_uri(scale=5, border=4, dark="#000", light="#fff")
+
+
+async def _qr_worker(flow: dict, qr):
+    client = flow["client"]
+    try:
+        try:
+            end = time.time() + QR_TTL
+            while True:
+                try:
+                    await qr.wait()
+                    break
+                except asyncio.TimeoutError:
+                    if time.time() >= end:
+                        flow["error"] = "QR-код устарел: обновите"
+                        return
+                    await qr.recreate()  # токен живёт около 30 с
+                    flow["url"] = qr.url
+        except errors.SessionPasswordNeededError:
+            flow["need_password"] = True
+            await asyncio.wait_for(flow["finished"].wait(), CODE_TTL)
+            return
+        await _qr_done(flow)
+    except asyncio.TimeoutError:
+        flow["error"] = "Время входа вышло: обновите QR"
+    except Exception as exc:
+        print("[telegram qr]", exc.__class__.__name__, str(exc)[:200], flush=True)
+        flow["error"] = friendly(exc)
+    finally:
+        await client.disconnect()
+
+
+async def _qr_done(flow: dict):
+    client = flow["client"]
+    me = await client.get_me()
+    box = pack({"session": client.session.save(), "api_id": flow["api_id"], "api_hash": flow["api_hash"]})
+    flow["done"] = {"box": box, "name": utils.get_display_name(me) or "вы"}
+
+
 async def qr_init(body: dict) -> dict:
     api_id, api_hash = api_credentials(body)
-    async with connected("", api_id, api_hash) as client:
+    for old in _QR.values():
+        old["task"].cancel()
+    _QR.clear()
+    client = make_client("", api_id, api_hash, updates=True)
+    try:
+        await client.connect()
         qr = await client.qr_login()
-        url = qr.url
-        pending = pack({
-            "session": client.session.save(),
-            "api_id": api_id,
-            "api_hash": api_hash,
-            "token": base64.b64encode(qr.token).decode(),
-            "t": time.time(),
-        })
-    return {"qr_url": url, "qr_pending": pending, "ttl": QR_TTL}
+    except BaseException:
+        await client.disconnect()
+        raise
+    flow = {"client": client, "api_id": api_id, "api_hash": api_hash, "url": qr.url,
+            "finished": asyncio.Event()}
+    key = secrets.token_urlsafe(24)
+    _QR[key] = flow
+    flow["task"] = asyncio.create_task(_qr_worker(flow, qr))
+    return {"qr_pending": key, "qr_image": qr_image(qr.url)}
 
 
 async def qr_poll(body: dict) -> dict:
-    data = unpack(body.get("qr_pending"))
-    if time.time() - data.get("t", 0) > QR_TTL:
+    key = str(body.get("qr_pending") or "")
+    flow = _QR.get(key)
+    if flow is None:
         raise ValueError("QR-код устарел: обновите")
-    token = base64.b64decode(data["token"])
     password = str(body.get("password") or "")
-    awaiting = bool(data.get("awaiting_password"))
-
-    async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
-        if awaiting:
-            if not password:
-                raise ValueError("Введите пароль двухэтапной проверки")
-            try:
-                await client.sign_in(password=password)
-            except errors.PasswordHashInvalidError:
-                raise ValueError("Неверный пароль двухэтапной проверки")
-        else:
-            if password:
-                raise ValueError("Сначала отсканируйте QR в Telegram")
-            try:
-                result = await client(functions.auth.ImportLoginTokenRequest(token))
-            except errors.SessionPasswordNeededError:
-                return {
-                    "need_password": True,
-                    "qr_pending": pack({**data, "t": time.time(), "awaiting_password": True}),
-                }
-            except errors.AuthTokenExpiredError:
-                raise ValueError("QR-код устарел: обновите")
-            except errors.AuthTokenInvalidError:
-                raise ValueError("QR-код недействителен: обновите")
-            if isinstance(result, types.auth.LoginToken):
-                return {"pending": True}
-        me = await client.get_me()
-        box = pack({
-            "session": client.session.save(),
-            "api_id": data["api_id"],
-            "api_hash": data["api_hash"],
-        })
-    return {"box": box, "name": utils.get_display_name(me) or "вы"}
+    if flow.get("need_password") and password and not flow.get("done") and not flow.get("error"):
+        try:
+            await flow["client"].sign_in(password=password)
+        except errors.PasswordHashInvalidError:
+            raise ValueError("Неверный пароль двухэтапной проверки")
+        await _qr_done(flow)
+        flow["finished"].set()
+    if flow.get("done"):
+        _QR.pop(key, None)
+        return flow["done"]
+    if flow.get("error"):
+        _QR.pop(key, None)
+        raise ValueError(flow["error"])
+    if flow.get("need_password"):
+        return {"need_password": True}
+    return {"pending": True, "qr_image": qr_image(flow["url"])}
 
 
 async def log_out(body: dict) -> dict:

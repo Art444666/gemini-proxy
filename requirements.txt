@@ -5,4 +5,5 @@ httpx==0.28.1
 python-multipart==0.0.37
 webauthn==3.1.0
 telethon==1.46.0
+segno==1.6.6
 cryptography>=42
