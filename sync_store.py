@@ -69,7 +69,7 @@ def merge(old, new):
             chats[key] = chat
     chats = {k: c for k, c in chats.items() if k not in deleted or number(c.get("updated")) > deleted[k]}
     result = {"chats": chats, "deleted": deleted}
-    for name in ("memory", "prompts"):
+    for name in ("memory", "prompts", "ui"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
         result[name] = b if isinstance(b, dict) and number(b.get("t")) > number(a.get("t")) else a
     for name in ("plugins", "secrets"):  # по одному элементу: у каждого своё время
