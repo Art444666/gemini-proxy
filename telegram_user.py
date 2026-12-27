@@ -1,10 +1,22 @@
 """Свой аккаунт Telegram через Telethon (MTProto).
 
-Сессия (полный доступ к аккаунту) попадает в браузер и базу только зашифрованной
-ключом сервера. Изменяющее действие выполняется, только если клиент вернул то же
-значение confirm, что получил от tg_resolve и показал пользователю.
+Порядок доставки кода (решает сервер Telegram, клиент только просит):
+  1) force_sms=False (по умолчанию) — Telegram СНАЧАЛА кладёт код в сервисный
+     чат «Telegram» на другом авторизованном устройстве (SentCodeTypeApp).
+     Если активной сессии нет — fallback на SMS, потом звонок.
+  2) force_sms=True — принудительно SMS (allow_app_hash=False), доставка в
+     приложение запрещена.
+  3) resend — запросить следующий канал (next_type), обычно звонок, если
+     первый не дошёл.
+
+Вход по QR (qr_init → qr_poll) — номер не нужен вообще, только api_id/api_hash.
+
+Сессия попадает в браузер и базу только зашифрованной ключом сервера.
+Изменяющее действие выполняется, только если клиент вернул то же значение
+confirm, что получил от tg_resolve и показал пользователю.
 """
 import asyncio
+import base64
 import hashlib
 import json
 import re
@@ -26,11 +38,21 @@ WRITES = []
 _LOCKS: dict[str, asyncio.Lock] = {}
 TIMEOUT = 60
 CODE_TTL = 600
+QR_TTL = 180
 INVITE = re.compile(r"(?:https?://)?t\.me/(?:\+|joinchat/)([\w-]+)/?")
 PUBLIC = re.compile(r"(?:@|(?:https?://)?t\.me/)([A-Za-z]\w{3,31})/?")
 USERNAME = re.compile(r"[A-Za-z]\w{3,31}")
 PHONE = re.compile(r"\+\d{7,15}")
 NUMBER = re.compile(r"-?\d+")
+
+CODE_HINTS = {
+    "SentCodeTypeApp": "Код отправлен в чат «Telegram» — откройте Telegram на другом устройстве",
+    "SentCodeTypeSms": "Код отправлен по SMS",
+    "SentCodeTypeCall": "Код будет продиктован голосом — ждите звонка",
+    "SentCodeTypeFlashCall": "Ждите «мигающий» звонок — код в номере звонящего",
+    "SentCodeTypeFragmentSms": "Код отправлен по SMS через Fragment",
+    "SentCodeTypeEmailCode": "Код отправлен на e-mail",
+}
 
 
 def pack(data: dict) -> str:
@@ -81,7 +103,6 @@ async def connected(session: str, api_id: int, api_hash: str):
 
 
 def friendly(exc: Exception) -> str:
-    """Понятный текст без деталей запроса: в них бывают номер и ключи."""
     if isinstance(exc, asyncio.TimeoutError):
         return f"Telegram не ответил за {TIMEOUT} с, попробуйте ещё раз"
     if isinstance(exc, errors.FloodWaitError):
@@ -95,6 +116,10 @@ def friendly(exc: Exception) -> str:
         (errors.AuthKeyUnregisteredError, "Сессия отозвана: войдите заново"),
         (errors.SessionRevokedError, "Сессия отозвана: войдите заново"),
         (errors.AuthKeyDuplicatedError, "Сессия сброшена Telegram: войдите заново"),
+        (errors.AuthTokenExpiredError, "QR-код устарел: обновите"),
+        (errors.AuthTokenInvalidError, "QR-код недействителен: обновите"),
+        (errors.SendCodeUnavailableError, "Сейчас нельзя отправить код: попробуйте позже"),
+        (errors.ResendCodeUnavailableError, "Повторная отправка пока недоступна: подождите"),
         (errors.PeerFloodError, "Telegram ограничил аккаунт за частые сообщения. Подождите"),
         (errors.UserAlreadyParticipantError, "Вы уже участник этого чата"),
         (errors.InviteHashExpiredError, "Ссылка-приглашение больше не действует"),
@@ -113,29 +138,53 @@ def friendly(exc: Exception) -> str:
 async def guarded(work):
     try:
         return await asyncio.wait_for(work, TIMEOUT)
-    # EOFError: Telethon отдаёт IncompleteReadError, когда соединение рвётся на середине пакета
     except (errors.RPCError, ConnectionError, OSError, EOFError, asyncio.TimeoutError) as exc:
         raise ValueError(friendly(exc))
 
 
-# ---------- вход ----------
-def credentials(body: dict):
+# ---------- вход: общие проверки ----------
+def api_credentials(body: dict):
+    """Только api_id/api_hash — для QR-входа номер не нужен."""
     api_id = str(body.get("api_id") or "").strip()
     api_hash = str(body.get("api_hash") or "").strip().lower()
-    phone = re.sub(r"[\s()-]", "", str(body.get("phone") or ""))
     if not re.fullmatch(r"\d{4,10}", api_id):
         raise ValueError("api_id состоит только из цифр (my.telegram.org)")
     if not re.fullmatch(r"[0-9a-f]{32}", api_hash):
         raise ValueError("api_hash состоит из 32 символов 0-9 и a-f (my.telegram.org)")
+    return int(api_id), api_hash
+
+
+def credentials(body: dict):
+    """api_id/api_hash + номер — для входа по коду."""
+    api_id, api_hash = api_credentials(body)
+    phone = re.sub(r"[\s()-]", "", str(body.get("phone") or ""))
     if not PHONE.fullmatch(phone):
         raise ValueError("Номер нужен в международном формате: +49...")
-    return int(api_id), api_hash, phone
+    return api_id, api_hash, phone
 
 
+def _code_info(sent) -> dict:
+    """Разбор auth.SentCode: куда именно Telegram положил код и что будет дальше."""
+    kind = type(sent.type).__name__
+    next_kind = type(sent.next_type).__name__ if sent.next_type else None
+    return {
+        "in_app": "App" in kind,
+        "type": kind,
+        "next_type": next_kind,
+        "hint": CODE_HINTS.get(kind, f"Код отправлен ({kind})"),
+        "next_hint": CODE_HINTS.get(next_kind) if next_kind else None,
+    }
+
+
+# ---------- вход по коду (Telegram → SMS → звонок) ----------
 async def send_code(body: dict) -> dict:
+    """По умолчанию (force_sms=False) Telegram СНАЧАЛА пытается доставить код
+    в приложение (SentCodeTypeApp, если есть другая активная сессия), и только
+    при её отсутствии — SMS/звонок. force_sms=True — принудительно SMS."""
     api_id, api_hash, phone = credentials(body)
+    force_sms = bool(body.get("force_sms"))
     async with connected("", api_id, api_hash) as client:
-        sent = await client.send_code_request(phone, force_sms=True)
+        sent = await client.send_code_request(phone, force_sms=force_sms)
         pending = pack({
             "session": client.session.save(),
             "api_id": api_id,
@@ -144,13 +193,22 @@ async def send_code(body: dict) -> dict:
             "hash": sent.phone_code_hash,
             "t": time.time(),
         })
-    in_app = "App" in type(sent.type).__name__
-    return {
-        "pending": pending,
-        "in_app": in_app,
-        "hint": ("Код отправлен в приложение Telegram — откройте его на телефоне"
-                 if in_app else "Код отправлен по SMS"),
-    }
+    return {"pending": pending, **_code_info(sent)}
+
+
+async def resend_code(body: dict) -> dict:
+    """Просит Telegram повторить код другим каналом (обычно next_type — звонок).
+    Используй, если код в приложении/SMS не дошёл."""
+    data = unpack(body.get("pending"))
+    if time.time() - data.get("t", 0) > CODE_TTL:
+        raise ValueError("Код устарел: запросите новый")
+    async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
+        sent = await client(functions.auth.ResendCodeRequest(
+            phone_number=data["phone"],
+            phone_code_hash=data["hash"],
+        ))
+        pending = pack({**data, "hash": sent.phone_code_hash, "t": time.time()})
+    return {"pending": pending, **_code_info(sent)}
 
 
 async def sign_in(body: dict) -> dict:
@@ -197,6 +255,63 @@ async def sign_in(body: dict) -> dict:
     return {"box": box, "name": utils.get_display_name(me) or data["phone"]}
 
 
+# ---------- вход по QR (номер не нужен) ----------
+async def qr_init(body: dict) -> dict:
+    api_id, api_hash = api_credentials(body)
+    async with connected("", api_id, api_hash) as client:
+        qr = await client.qr_login()
+        url = qr.url
+        pending = pack({
+            "session": client.session.save(),
+            "api_id": api_id,
+            "api_hash": api_hash,
+            "token": base64.b64encode(qr.token).decode(),
+            "t": time.time(),
+        })
+    return {"qr_url": url, "qr_pending": pending, "ttl": QR_TTL}
+
+
+async def qr_poll(body: dict) -> dict:
+    data = unpack(body.get("qr_pending"))
+    if time.time() - data.get("t", 0) > QR_TTL:
+        raise ValueError("QR-код устарел: обновите")
+    token = base64.b64decode(data["token"])
+    password = str(body.get("password") or "")
+    awaiting = bool(data.get("awaiting_password"))
+
+    async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
+        if awaiting:
+            if not password:
+                raise ValueError("Введите пароль двухэтапной проверки")
+            try:
+                await client.sign_in(password=password)
+            except errors.PasswordHashInvalidError:
+                raise ValueError("Неверный пароль двухэтапной проверки")
+        else:
+            if password:
+                raise ValueError("Сначала отсканируйте QR в Telegram")
+            try:
+                result = await client(functions.auth.ImportLoginTokenRequest(token))
+            except errors.SessionPasswordNeededError:
+                return {
+                    "need_password": True,
+                    "qr_pending": pack({**data, "t": time.time(), "awaiting_password": True}),
+                }
+            except errors.AuthTokenExpiredError:
+                raise ValueError("QR-код устарел: обновите")
+            except errors.AuthTokenInvalidError:
+                raise ValueError("QR-код недействителен: обновите")
+            if isinstance(result, types.auth.LoginToken):
+                return {"pending": True}
+        me = await client.get_me()
+        box = pack({
+            "session": client.session.save(),
+            "api_id": data["api_id"],
+            "api_hash": data["api_hash"],
+        })
+    return {"box": box, "name": utils.get_display_name(me) or "вы"}
+
+
 async def log_out(body: dict) -> dict:
     data = unpack(body.get("box"))
     async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
@@ -204,7 +319,14 @@ async def log_out(body: dict) -> dict:
     return {"ok": True}
 
 
-STEPS = {"code": send_code, "sign": sign_in, "logout": log_out}
+STEPS = {
+    "code": send_code,
+    "resend": resend_code,
+    "sign": sign_in,
+    "qr_init": qr_init,
+    "qr_poll": qr_poll,
+    "logout": log_out,
+}
 
 
 async def login_handler(request: Request):
@@ -253,7 +375,6 @@ def message_text(args: dict) -> str:
 
 
 def check(tool: str, args: dict):
-    """Проверка аргументов до подключения и до подтверждения."""
     if tool == "tg_join":
         link = str(args.get("link") or "").strip()
         if not (INVITE.fullmatch(link) or PUBLIC.fullmatch(link)):
@@ -295,13 +416,11 @@ def kind_of(entity) -> str:
 async def resolve(client, chat: str):
     if chat.lower() in ("me", "self"):
         return await client.get_me()
-    # Числовой id: положительный из tg_chats или отрицательный peer_id из confirm
     if NUMBER.fullmatch(chat):
         try:
             return await client.get_entity(int(chat))
         except ValueError:
             pass
-    # @username, t.me/username, голая username или телефон
     if PUBLIC.fullmatch(chat) or USERNAME.fullmatch(chat) or PHONE.fullmatch(chat):
         try:
             return await client.get_entity(chat)
@@ -322,7 +441,6 @@ async def resolve(client, chat: str):
 
 
 async def own_message(client, entity, mid: int):
-    """Сообщение именно из этого чата: в личных чатах id общие для всего аккаунта."""
     message = await client.get_messages(entity, ids=mid)
     if message is None:
         raise ValueError(f"Сообщения {mid} в этом чате нет")
@@ -354,7 +472,6 @@ def title_of(entity) -> str:
 
 
 async def describe(client, tool: str, args: dict) -> dict:
-    """Что именно произойдёт: это видит пользователь перед подтверждением."""
     if tool == "tg_join":
         link = str(args["link"]).strip()
         invite = INVITE.fullmatch(link)
@@ -425,7 +542,6 @@ async def act(client, tool: str, args: dict, confirmed: str) -> dict:
         raise ValueError("Подтверждение не совпадает с получателем: действие отменено")
     if tool == "tg_send":
         reply = str(args.get("reply_to") or "")
-        # parse_mode=None: уходит ровно тот текст, который видел пользователь (без скрытых ссылок)
         sent = await client.send_message(entity, message_text(args), parse_mode=None,
                                          reply_to=int(reply) if reply.isdigit() and int(reply) else None)
         return {"sent": True, "message_id": sent.id, "chat": title_of(entity)}
