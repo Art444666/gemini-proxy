@@ -800,7 +800,6 @@ aside>.x-btn{display:none}
   <div class="setting-row"><input id="acc-old" type="password" placeholder="Старый пароль" autocomplete="current-password"><input id="acc-new" type="password" placeholder="Новый пароль, от 8 символов" autocomplete="new-password" maxlength="128"><button type="button" class="ui-btn" id="acc-pass">Сменить пароль</button></div>
   <div class="setting-help" id="acc-msg" role="status"></div>
   <div class="setting-help" id="acc-invite" hidden></div>
-  <div class="setting-row"><input id="token" type="password" placeholder="Токен прокси" hidden></div>
   <div class="setting-row"><button class="ui-btn" id="fp-add">Добавить вход по отпечатку</button></div>
   <form class="setting-row" method="post" action="/logout" onsubmit="try { localStorage.setItem('locked', Date.now()) } catch {}"><button class="ui-btn">Выйти из аккаунта</button></form>
 
@@ -959,7 +958,7 @@ function loadSettings() {
 }
 function saveSettings() { store.set('global_settings', JSON.stringify(SETTINGS)) }
 
-const auth = () => ({ Authorization: 'Bearer ' + ($('token').value || '').trim() })
+const auth = () => ({})  // сайт пускает по входу в аккаунт, токен прокси нужен только внешним программам
 
 if (window.marked) marked.setOptions({ breaks: true, gfm: true })
 // Внешняя картинка в ответе модели может унести данные в адресе: показываем ссылку, а не грузим
@@ -1622,7 +1621,6 @@ async function models() {
     const r = await fetch('/v1/models', { headers: auth() })
     if (r.status === 401) { location.reload(); return }
     if (!r.ok) throw 0
-    $('token').hidden = !$('token').value
     const ids = (await r.json()).data.map(m => m.id)
       .filter(id => /^(gemini|gemma)/.test(id) && !/tts|image|embed|live|audio|robotics|computer-use/.test(id))
       .sort((a, b) => (b.startsWith('gemini') - a.startsWith('gemini')) || b.localeCompare(a, undefined, { numeric: true }))
@@ -2342,7 +2340,6 @@ $('text').onkeydown = e => {
     if (!currentChat || !currentChat.running) send()
   }
 }
-$('token').onchange = () => { store.set('token', ($('token').value || '').trim()); models() }
 
 const composerBox = $('composer-box')
 composerBox.addEventListener('dragover', e => { e.preventDefault(); composerBox.classList.add('drag-over') })
@@ -2705,7 +2702,7 @@ try {
   applyUI()
   syncNow()
   drawBg()
-  $('token').value = store.get('token') || ''
+  store.del('token')  // стираем токен, сохранённый прежней версией
   loadSettings()
   CURRENT_REASONING = Math.max(0, Math.min(3, Number(store.get('reasoning') || '0') || 0))
   applyReasoningUI(CURRENT_REASONING)
