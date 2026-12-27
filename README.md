@@ -64,6 +64,9 @@ fingerprint login.
 
 ## History compaction
 
+In the web chat, type `/compact` (or `/compact what to keep`) to summarize the session by hand.
+The old messages stay on screen but are no longer sent to the model; "Отменить сжатие" undoes it.
+
 When a chat has more than `COMPACT_MAX_MESSAGES` (40) messages, the older part is
 replaced with a summary made by the same model; at least `COMPACT_KEEP_MESSAGES` (20)
 recent messages stay as they are. Summaries are cached in memory. If summarizing
