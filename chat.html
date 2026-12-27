@@ -630,6 +630,7 @@ aside{background:var(--glass-side);border-right-color:var(--line)}
 aside #side-tools{display:none}
 aside #side-tools.open{display:flex;flex-direction:column;align-items:stretch;gap:2px;margin-bottom:4px;padding:6px;border:1px solid var(--border);border-radius:14px;background:var(--bg-elev);flex-shrink:0;animation:rise .18s}
 aside #side-tools.open button{flex-direction:row;justify-content:flex-start;gap:10px;width:100%}
+aside #side-tools.open button{font-size:14px;min-height:40px;padding:8px 10px;flex:none}
 #u-dots{display:flex;flex-wrap:wrap;gap:6px}#u-dots>button{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:84px;padding:8px;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text);cursor:pointer}
 #u-dots>button.on{border-color:var(--accent);background:var(--accent-soft)}
 </style>
@@ -645,7 +646,7 @@ aside #side-tools.open button{flex-direction:row;justify-content:flex-start;gap:
   <div id="list"></div>
   <input id="token" type="password" placeholder="Токен прокси" hidden>
   <nav id="side-tools">
-<button class="icon-btn" id="acc-item"><i>👤</i>Аккаунт</button>
+<button class="icon-btn" id="acc-item"><i><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg></i>Аккаунт</button>
     <button class="icon-btn" id="hub-btn" title="Память, промпты, статистика"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Память</button>
     <button class="icon-btn" id="plugins-btn" title="Плагины Claude"><i><svg class="ic" aria-hidden="true"><use href="#i-puzzle"/></svg></i>Плагины</button>
     <button class="icon-btn" id="export-btn" title="Экспорт (Ctrl+E)"><i><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></i>Экспорт</button>
