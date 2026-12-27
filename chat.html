@@ -538,6 +538,52 @@ aside{background:var(--glass-side);border-right-color:var(--line)}
 .compact-note{border:1px dashed var(--accent);border-radius:12px;padding:10px 14px;font-size:.9em}
 .compact-note summary{cursor:pointer;opacity:.75}
 .compact-note div{white-space:pre-wrap;margin:10px 0;overflow-wrap:anywhere}
+/* ---------- телефон: всё выезжает доской снизу, ничего не ездит вбок (компьютер не затронут) ---------- */
+@media(max-width:700px){
+  html,body{overflow:hidden;overscroll-behavior:none}
+  /* поле с шрифтом меньше 16px приближает страницу на iPhone, и она начинает ездить вбок */
+  input:not([type=range],[type=checkbox],[type=color],[type=file]),textarea,select{font-size:16px!important}
+  main#log,#list,.set-body,#model-menu,#export-menu,.overlay .palette,.palette-items,#pl-list,#pl-found{overflow-x:hidden;overscroll-behavior:contain}
+  aside,main#log,.set-win,#model-menu,#export-menu,.overlay .palette{touch-action:pan-y pinch-zoom}
+  .katex-display{overflow-x:auto;overflow-y:hidden}
+  th,td{overflow-wrap:normal}
+
+  /* список чатов */
+  aside{inset:auto 0 0 0;width:100%;height:88dvh;padding-top:8px;border-right:0;border-top:1px solid var(--line);border-radius:22px 22px 0 0;transform:translateY(100%);box-shadow:var(--shadow)}
+  aside .grip,.set-win .grip{position:static;background:transparent;flex:0 0 22px;height:22px;margin:-4px 0 -2px}
+  aside .grip::before,.set-win .grip::before{top:8px}
+  #list{margin:0;padding:0}
+  .row:not(.on) .chat-act:not(.on),.row:not(.on) .chat-delete{display:none}
+  .folder{overflow-wrap:anywhere}
+
+  /* настройки */
+  #settings{align-items:flex-end}
+  .set-win{height:92dvh;padding-top:8px;border-radius:22px 22px 0 0;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1);transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+  .set-nav{display:grid;flex-shrink:0;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:hidden;padding:4px 8px 8px}
+  .set-nav button{flex-direction:column;justify-content:center;gap:3px;min-width:0;min-height:52px;padding:6px 2px;font-size:11px;text-align:center}
+  .set-body{padding-bottom:max(24px,env(safe-area-inset-bottom))}
+  .set-body .line{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  .set-body .line>:last-child:nth-child(odd){grid-column:1/-1}
+  .set-body .line button{min-height:44px;justify-content:center}
+  #tg-qr{max-width:100%;height:auto}
+
+  /* плагины: кнопки отдельной строкой, чтобы не сжимали название */
+  #plugins .pl-row:has(>button~button){flex-wrap:wrap}
+  #plugins .pl-row:has(>button~button)>div{flex:1 1 calc(100% - 56px)}
+  #plugins .pl-row:has(>button~button)>div+button{margin-left:auto}
+  #plugins .pl-row button{min-width:48px;min-height:44px}
+
+  /* редактор кода */
+  #editor{top:max(20px,env(safe-area-inset-top));height:auto;grid-template-rows:auto minmax(0,1fr) minmax(0,1fr) auto;border-left:0;border-radius:22px 22px 0 0;overflow:hidden;transition:transform .2s cubic-bezier(.2,.8,.2,1)}
+  #editor .grip{position:static;margin:0;background:var(--bg-side);touch-action:none}
+  body:has(#editor:not([hidden])) #veil{display:block}
+}
+/* узкий экран: «Поиск» и «Песочница» только значками, чтобы отправка не уезжала за край */
+@media(max-width:430px){
+  footer.composer .bar{gap:4px}
+  footer.composer .chip-toggle .chip-body{width:38px;height:38px;padding:0;justify-content:center;font-size:0}
+  footer.composer .chip-toggle .chip-body .ic{width:19px;height:19px}
+}
 </style>
 </head>
 <body>
@@ -2649,8 +2695,8 @@ try {
 
   document.body.append(Object.assign(document.createElement('div'), { id: 'veil' }))
 
-  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask'], ['#plugins .palette', 'plugins'], ['#pl-info .palette', 'pl-info']]) {
-    const box = q(sheet), close = layers.find(l => l[0] === id)[1]
+  for (const [sheet, id] of [['#model-menu', 'model-menu'], ['#export-menu', 'export-menu'], ['#hub .palette', 'hub'], ['#palette-overlay .palette', 'palette-overlay'], ['#ask .palette', 'ask'], ['#plugins .palette', 'plugins'], ['#pl-info .palette', 'pl-info'], ['#settings .set-win', 'settings'], ['#editor', 'editor'], ['aside', 'side']]) {
+    const box = q(sheet), close = layers.find(l => l[0] === id)?.[1] || (() => side.classList.remove('open'))
     const grip = Object.assign(document.createElement('div'), { className: 'grip', onclick: e => { e.stopPropagation(); close() } })
     box.prepend(grip)
     let start = null, dy = 0
@@ -2682,6 +2728,8 @@ try {
     box.addEventListener('touchend', end)
     box.addEventListener('touchcancel', end)
   }
+
+  q('#veil').onclick = () => { if (shown('editor')) q('#ed-close').click() }
 
   let from = null
   addEventListener('touchstart', e => {
