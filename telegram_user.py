@@ -5,6 +5,7 @@
 значение confirm, что получил от tg_resolve и показал пользователю.
 """
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -20,13 +21,16 @@ from sync_store import CIPHER
 
 READ = {"tg_chats", "tg_read", "tg_search", "tg_resolve"}
 WRITE = {"tg_send", "tg_edit", "tg_delete", "tg_join", "tg_leave", "tg_mark_read"}
-RATE = ((60, 5), (3600, 30))  # (секунды, сколько действий): защита от рассылок
+RATE = ((60, 5), (3600, 30))
 WRITES = []
-LOCK = asyncio.Lock()  # одна сессия не должна подключаться дважды одновременно
+_LOCKS: dict[str, asyncio.Lock] = {}
 TIMEOUT = 60
 CODE_TTL = 600
 INVITE = re.compile(r"(?:https?://)?t\.me/(?:\+|joinchat/)([\w-]+)/?")
 PUBLIC = re.compile(r"(?:@|(?:https?://)?t\.me/)([A-Za-z]\w{3,31})/?")
+USERNAME = re.compile(r"[A-Za-z]\w{3,31}")
+PHONE = re.compile(r"\+\d{7,15}")
+NUMBER = re.compile(r"-?\d+")
 
 
 def pack(data: dict) -> str:
@@ -41,14 +45,33 @@ def unpack(box) -> dict:
 
 
 def make_client(session: str, api_id: int, api_hash: str):
-    return TelegramClient(StringSession(session), api_id, api_hash, flood_sleep_threshold=0,
-                          receive_updates=False, connection_retries=2, timeout=15,
-                          device_model="gemini-proxy", app_version="1.0")
+    return TelegramClient(
+        StringSession(session), api_id, api_hash,
+        flood_sleep_threshold=30,
+        receive_updates=False,
+        connection_retries=2,
+        timeout=15,
+        device_model="Desktop",
+        system_version="Windows 10",
+        app_version="4.14.9",
+        lang_code="ru",
+    )
+
+
+def _lock_for(session: str) -> asyncio.Lock:
+    if not session:
+        return asyncio.Lock()
+    key = hashlib.sha256(session.encode()).hexdigest()[:16]
+    lock = _LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOCKS[key] = lock
+    return lock
 
 
 @asynccontextmanager
 async def connected(session: str, api_id: int, api_hash: str):
-    async with LOCK:
+    async with _lock_for(session):
         client = make_client(session, api_id, api_hash)
         try:
             await client.connect()
@@ -59,6 +82,8 @@ async def connected(session: str, api_id: int, api_hash: str):
 
 def friendly(exc: Exception) -> str:
     """Понятный текст без деталей запроса: в них бывают номер и ключи."""
+    if isinstance(exc, asyncio.TimeoutError):
+        return f"Telegram не ответил за {TIMEOUT} с, попробуйте ещё раз"
     if isinstance(exc, errors.FloodWaitError):
         return f"Telegram просит подождать {exc.seconds} с и не повторять запросы"
     known = (
@@ -98,11 +123,11 @@ def credentials(body: dict):
     api_id = str(body.get("api_id") or "").strip()
     api_hash = str(body.get("api_hash") or "").strip().lower()
     phone = re.sub(r"[\s()-]", "", str(body.get("phone") or ""))
-    if not re.fullmatch(r"\d{1,10}", api_id):
+    if not re.fullmatch(r"\d{4,10}", api_id):
         raise ValueError("api_id состоит только из цифр (my.telegram.org)")
     if not re.fullmatch(r"[0-9a-f]{32}", api_hash):
         raise ValueError("api_hash состоит из 32 символов 0-9 и a-f (my.telegram.org)")
-    if not re.fullmatch(r"\+\d{7,15}", phone):
+    if not PHONE.fullmatch(phone):
         raise ValueError("Номер нужен в международном формате: +49...")
     return int(api_id), api_hash, phone
 
@@ -110,10 +135,22 @@ def credentials(body: dict):
 async def send_code(body: dict) -> dict:
     api_id, api_hash, phone = credentials(body)
     async with connected("", api_id, api_hash) as client:
-        sent = await client.send_code_request(phone)
-        pending = pack({"session": client.session.save(), "api_id": api_id, "api_hash": api_hash,
-                        "phone": phone, "hash": sent.phone_code_hash, "t": time.time()})
-    return {"pending": pending, "in_app": "App" in type(sent.type).__name__}
+        sent = await client.send_code_request(phone, force_sms=True)
+        pending = pack({
+            "session": client.session.save(),
+            "api_id": api_id,
+            "api_hash": api_hash,
+            "phone": phone,
+            "hash": sent.phone_code_hash,
+            "t": time.time(),
+        })
+    in_app = "App" in type(sent.type).__name__
+    return {
+        "pending": pending,
+        "in_app": in_app,
+        "hint": ("Код отправлен в приложение Telegram — откройте его на телефоне"
+                 if in_app else "Код отправлен по SMS"),
+    }
 
 
 async def sign_in(body: dict) -> dict:
@@ -122,18 +159,41 @@ async def sign_in(body: dict) -> dict:
         raise ValueError("Код устарел: запросите новый")
     password = str(body.get("password") or "")
     code = re.sub(r"\D", "", str(body.get("code") or ""))
-    if not password and not code:
-        raise ValueError("Введите код из Telegram")
+    awaiting = bool(data.get("awaiting_password"))
+
+    if awaiting:
+        if not password:
+            raise ValueError("Введите пароль двухэтапной проверки")
+    else:
+        if not code:
+            raise ValueError("Введите код из Telegram")
+        if password:
+            raise ValueError("Пароль нужен только после кода")
+
     async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
         try:
-            if password:
+            if awaiting:
                 await client.sign_in(password=password)
             else:
                 await client.sign_in(data["phone"], code, phone_code_hash=data["hash"])
         except errors.SessionPasswordNeededError:
-            return {"need_password": True, "pending": pack({**data, "session": client.session.save()})}
+            if awaiting:
+                raise ValueError("Неверный пароль двухэтапной проверки")
+            return {
+                "need_password": True,
+                "pending": pack({
+                    **data,
+                    "t": time.time(),
+                    "awaiting_password": True,
+                    "session": client.session.save(),
+                }),
+            }
         me = await client.get_me()
-        box = pack({"session": client.session.save(), "api_id": data["api_id"], "api_hash": data["api_hash"]})
+        box = pack({
+            "session": client.session.save(),
+            "api_id": data["api_id"],
+            "api_hash": data["api_hash"],
+        })
     return {"box": box, "name": utils.get_display_name(me) or data["phone"]}
 
 
@@ -159,7 +219,7 @@ async def login_handler(request: Request):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     except Exception as exc:
-        print("[telegram]", exc.__class__.__name__, flush=True)
+        print("[telegram]", exc.__class__.__name__, str(exc)[:200], flush=True)
         return JSONResponse({"error": f"Не получилось: {exc.__class__.__name__}"}, 502)
 
 
@@ -235,11 +295,19 @@ def kind_of(entity) -> str:
 async def resolve(client, chat: str):
     if chat.lower() in ("me", "self"):
         return await client.get_me()
-    if PUBLIC.fullmatch(chat) or re.fullmatch(r"\+\d{7,15}", chat):
+    # Числовой id: положительный из tg_chats или отрицательный peer_id из confirm
+    if NUMBER.fullmatch(chat):
+        try:
+            return await client.get_entity(int(chat))
+        except ValueError:
+            pass
+    # @username, t.me/username, голая username или телефон
+    if PUBLIC.fullmatch(chat) or USERNAME.fullmatch(chat) or PHONE.fullmatch(chat):
         try:
             return await client.get_entity(chat)
         except ValueError:
-            raise ValueError(f"Чат {chat} не найден")
+            if PHONE.fullmatch(chat):
+                raise ValueError(f"Чат {chat} не найден")
     named = []
     async for dialog in client.iter_dialogs(limit=500):
         if str(dialog.id) == chat:
@@ -263,13 +331,17 @@ async def own_message(client, entity, mid: int):
 
 def line(message, with_chat: bool = False) -> dict:
     sender = "Я" if message.out else utils.get_display_name(message.sender or message.chat)
-    out = {"id": message.id, "from": sender, "date": message.date.isoformat() if message.date else "",
-           "text": (message.message or "")[:1000]}
+    out = {
+        "id": message.id,
+        "from": sender or "",
+        "date": message.date.isoformat() if message.date else "",
+        "text": (message.message or "")[:1000],
+    }
     if message.media:
         out["media"] = type(message.media).__name__.replace("MessageMedia", "")
     if with_chat:
         out["chat_id"] = message.chat_id
-        out["chat"] = utils.get_display_name(message.chat)
+        out["chat"] = utils.get_display_name(message.chat) or ""
     return out
 
 
@@ -311,9 +383,14 @@ async def act(client, tool: str, args: dict, confirmed: str) -> dict:
         async for d in client.iter_dialogs(limit=300 if unread else limit):
             if unread and not d.unread_count:
                 continue
-            chats.append({"id": d.id, "title": d.name, "kind": kind_of(d.entity), "unread": d.unread_count,
-                          "last": (getattr(d.message, "message", "") or "")[:200],
-                          "date": d.date.isoformat() if d.date else ""})
+            chats.append({
+                "id": d.id,
+                "title": d.name,
+                "kind": kind_of(d.entity),
+                "unread": d.unread_count,
+                "last": (getattr(d.message, "message", "") or "")[:200],
+                "date": d.date.isoformat() if d.date else "",
+            })
             if len(chats) >= limit:
                 break
         return {"chats": chats}
