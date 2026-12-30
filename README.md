@@ -90,6 +90,21 @@ and survives server restarts: the signing key comes from `SESSION_SECRET` or, wi
 - All accounts share the server's Gemini keys. `APP_PASSWORD` must stay set: stored tokens are
   encrypted with a key derived from it.
 
+## Prompt caching
+
+Each chat keeps one API key while it works, because provider caches belong to the key's project.
+Send `X-Session-Id` to name the session; otherwise it is derived from the first user message.
+OpenRouter gets `session_id` (plus `cache_control` for `anthropic/*`), OpenAI gets `prompt_cache_key`;
+Gemini, DeepSeek and others cache an unchanged prefix automatically. Caching is best effort and
+starts only above a provider minimum (about 1-6 thousand tokens). The chat shows cached tokens
+under each answer when the provider reports them.
+
+## Long-term memory
+
+The web chat model has `memory_search`, `memory_save` and `memory_delete`. Entries are stored in
+`memory.json` (`users/<id>/memory.json`) in the database repo. Turn it off or delete entries in
+Settings → Память. API clients do not get these tools.
+
 ## History compaction
 
 In the web chat, type `/compact` (or `/compact what to keep`) to summarize the session by hand.

@@ -23,7 +23,9 @@ import compact
 from assistant import assistant_handler, tts_handler
 from telegram_user import login_handler as telegram_login_handler
 import providers
+import memory_store
 import sandbox_store
+import session_cache
 import share
 import websearch
 from sync_store import sync_handler
@@ -300,6 +302,7 @@ def emit_usage(st, um):
     obj = {
         "choices": [{"delta": {}, "finish_reason": None, "index": 0}],
         "usage": {
+            "prompt_tokens_details": {"cached_tokens": um.get("cachedContentTokenCount", 0)},
             "prompt_tokens": um.get("promptTokenCount", 0),
             "completion_tokens": um.get("candidatesTokenCount", 0),
             "total_tokens": um.get("totalTokenCount", 0),
@@ -580,7 +583,7 @@ async def consume_native(stream_id: str, body: dict):
     last_status, last_text = 502, "no keys"
 
     while not st.get("cancelled"):
-        keys = gemini_pool.order()
+        keys = session_cache.order(st.get("session"), gemini_pool.keys)
         if not keys:
             emit_error(st, "No Gemini API keys configured.")
             return
@@ -600,6 +603,7 @@ async def consume_native(stream_id: str, body: dict):
                             if _is_retryable(resp.status_code, text):
                                 continue
                             raise NativeFallback(resp.status_code, text)
+                        session_cache.remember(st.get("session"), key)
                         tool_index = 0
                         pending_sig = None
                         done_emitted = False
@@ -722,7 +726,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
     last_status, last_text = 502, "no keys"
 
     while not st.get("cancelled"):
-        keys = gemini_pool.order()
+        keys = session_cache.order(st.get("session"), gemini_pool.keys)
         if not keys:
             emit_error(st, "No Gemini API keys configured.")
             return
@@ -758,6 +762,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 emit_error(st, f"{resp.status_code}: {extract_error(text, resp.status_code)}")
                                 return
                             all_404 = False
+                            session_cache.remember(st.get("session"), key)
                             buf = ""
                             decoder = codecs.getincrementaldecoder("utf-8")("ignore")
                             async for chunk in resp.aiter_bytes():
@@ -1331,6 +1336,8 @@ async def read_chat_body(request: Request):
     if not isinstance(body, dict):
         return None, error_response("JSON body must be an object", 400)
     body = normalize_multimodal(body)
+    request.state.session = session_cache.session_id(request.headers, body, request.scope.get("account"))
+    body.pop("session_id", None)  # Google на незнакомые поля отвечает 400
     model = str(body.get("model") or "")
     model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     body = await compact.compact(body, lambda text: summarize_history(model, text))
@@ -1339,7 +1346,7 @@ async def read_chat_body(request: Request):
 
 
 # ============ Chat endpoints ============
-async def json_chat(url: str, body: dict, keys):
+async def json_chat(url: str, body: dict, keys, session: str = ""):
     last_status = 502
     last_message = "no keys available"
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
@@ -1368,6 +1375,7 @@ async def json_chat(url: str, body: dict, keys):
                 if resp.status_code >= 400:
                     return error_response(extract_error(resp.text, resp.status_code),
                                           resp.status_code, "api_error", "upstream_error")
+                session_cache.remember(session, key)
                 return Response(content=resp.content, status_code=resp.status_code,
                                 media_type=resp.headers.get("content-type", "application/json"))
     status = last_status if last_status in RETRY_STATUS else 502
@@ -1386,16 +1394,18 @@ async def chat_handler(request: Request):
     # только веб-чат просит убирать мысли вслух; в Google это поле не уходит
     quiet = body.pop("quiet_tools", None) is True
     model = str(body.get("model") or "")
+    session = request.state.session
 
     external = providers.resolve(model)
     if external:
         provider, name = external
         if not stream:
-            status, content, ctype = await providers.complete(provider, body, name)
+            status, content, ctype = await providers.complete(provider, body, name, session)
             return Response(content=content, status_code=status, media_type=ctype)
         stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
+            st["session"] = session
             STREAM_TASKS[stream_id] = asyncio.create_task(
                 providers.stream(st, provider, body, name, append_sse, emit_error))
         return stream_attach_response(stream_id, from_=0)
@@ -1405,6 +1415,7 @@ async def chat_handler(request: Request):
     if not gemini_pool.keys:
         return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
 
+    body.pop("prompt_cache_key", None)
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
@@ -1412,6 +1423,7 @@ async def chat_handler(request: Request):
         stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
+            st["session"] = session
             task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates, quiet))
             STREAM_TASKS[stream_id] = task
         return stream_attach_response(stream_id, from_=0)
@@ -1419,11 +1431,11 @@ async def chat_handler(request: Request):
     url = f"{GEMINI_BASE}/chat/completions"
     first_failure = last_failure = None
     for candidate in candidates:
-        keys = gemini_pool.order()
+        keys = session_cache.order(session, gemini_pool.keys)
         if not keys:
             return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
         body["model"] = candidate
-        result = await json_chat(url, body, keys)
+        result = await json_chat(url, body, keys, session)
         status = getattr(result, "status_code", 200)
         if status != 404 and status not in RETRY_STATUS and status < 500:
             return result
@@ -1499,6 +1511,7 @@ app.add_api_route("/plugins/catalog", catalog_handler, methods=["POST"])
 app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
 app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/assistant", assistant_handler, methods=["POST"])
+app.add_api_route("/memory", memory_store.memory_handler, methods=["POST"])
 app.add_api_route("/tts", tts_handler, methods=["POST"])
 app.add_api_route("/telegram/login", telegram_login_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])

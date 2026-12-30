@@ -15,6 +15,7 @@ Environment:
 from __future__ import annotations
 
 import codecs
+import hashlib
 import json
 import os
 import re
@@ -110,7 +111,12 @@ def _resolve_model(requested: str) -> str:
 def _convert_messages(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Anthropic messages/system -> OpenAI chat messages."""
     out: List[Dict[str, Any]] = []
-    system_text = _flatten_text(payload.get("system"))
+    system = payload.get("system")
+    if isinstance(system, list):
+        # Claude Code добавляет блок с меняющимся хешем: он сбивал бы кеш на каждом запросе
+        system = [b for b in system if not (isinstance(b, dict) and str(b.get("text", "")).startswith(
+            "x-anthropic-billing-header:"))]
+    system_text = _flatten_text(system)
     if system_text.strip():
         out.append({"role": "system", "content": system_text})
 
@@ -281,6 +287,17 @@ def _map_stop_reason(finish_reason: Optional[str], has_tool_use: bool) -> str:
     return "tool_use" if has_tool_use else "end_turn"
 
 
+def _usage(usage: Dict[str, Any]) -> Dict[str, int]:
+    """В формате Anthropic input_tokens не включает прочитанное из кеша."""
+    prompt = int(usage.get("prompt_tokens") or 0)
+    cached = min(prompt, int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0))
+    return {
+        "input_tokens": prompt - cached,
+        "cache_read_input_tokens": cached,
+        "output_tokens": int(usage.get("completion_tokens") or 0),
+    }
+
+
 def _openai_to_anthropic(data: Dict[str, Any], model: str, message_id: str) -> Dict[str, Any]:
     choice = (data.get("choices") or [{}])[0] or {}
     message = choice.get("message") or {}
@@ -318,10 +335,7 @@ def _openai_to_anthropic(data: Dict[str, Any], model: str, message_id: str) -> D
         "content": content,
         "stop_reason": _map_stop_reason(choice.get("finish_reason"), has_tool),
         "stop_sequence": None,
-        "usage": {
-            "input_tokens": int(usage.get("prompt_tokens") or 0),
-            "output_tokens": int(usage.get("completion_tokens") or 0),
-        },
+        "usage": _usage(usage),
     }
 
 
@@ -351,7 +365,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
     current: Optional[Tuple] = None
     has_tool = False
     finish_reason: Optional[str] = None
-    input_tokens = output_tokens = 0
+    totals = _usage({})
     buffer = ""
     decoder = codecs.getincrementaldecoder("utf-8")("ignore")
 
@@ -379,9 +393,8 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
                 if obj.get("error"):
                     yield _sse("error", {"type": "error", "error": {"type": "api_error", "message": str(obj["error"])}})
                     return
-                usage = obj.get("usage") or {}
-                input_tokens = int(usage.get("prompt_tokens") or input_tokens)
-                output_tokens = int(usage.get("completion_tokens") or output_tokens)
+                if (obj.get("usage") or {}).get("prompt_tokens"):
+                    totals = _usage(obj["usage"])
                 for choice in obj.get("choices") or []:
                     delta = choice.get("delta") or {}
                     finish_reason = choice.get("finish_reason") or finish_reason
@@ -439,7 +452,7 @@ async def _anthropic_stream(openai_response: Any, model: str, message_id: str) -
                 "stop_reason": _map_stop_reason(finish_reason, has_tool),
                 "stop_sequence": None,
             },
-            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+            "usage": totals,
         },
     )
     yield _sse("message_stop", {"type": "message_stop"})
@@ -452,7 +465,7 @@ def _error(status: int, err_type: str, message: str) -> JSONResponse:
     )
 
 
-def _make_request(chat_body: Dict[str, Any], incoming: Any) -> ASGIRequest:
+def _make_request(chat_body: Dict[str, Any], incoming: Any, user: str = "") -> ASGIRequest:
     raw = json.dumps(chat_body, ensure_ascii=False).encode("utf-8")
     headers = [(b"content-type", b"application/json")]
     for key in ("authorization", "x-api-key"):
@@ -462,6 +475,9 @@ def _make_request(chat_body: Dict[str, Any], incoming: Any) -> ASGIRequest:
             value = None
         if value:
             headers.append((key.encode(), value.encode()))
+    # id сессии Claude Code: по нему чат держится одного ключа и его кеша
+    if user:
+        headers.append((b"x-session-id", hashlib.sha256(user.encode()).hexdigest().encode()))
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -512,7 +528,9 @@ def register(app: Any, chat_handler: Any) -> None:
         chat_body.setdefault("max_tokens", 4096)
 
         message_id = _new_message_id()
-        fake = _make_request(chat_body, request)
+        metadata = payload.get("metadata")
+        user = str(metadata.get("user_id") or "") if isinstance(metadata, dict) else ""
+        fake = _make_request(chat_body, request, user)
         try:
             upstream = await chat_handler(fake)
         except Exception as exc:  # pragma: no cover - defensive

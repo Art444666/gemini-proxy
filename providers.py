@@ -11,6 +11,8 @@ import re
 
 import httpx
 
+import session_cache
+
 TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=300.0, pool=30.0)
 NEXT_KEY = {401, 402, 403, 429}
 PATTERN = re.compile(r"AGG_([A-Z0-9_]+?)_(URL|KEY|MODELS)")
@@ -56,7 +58,7 @@ def _headers(key: str) -> dict:
     return {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
 
-def payload(body: dict, model: str, stream: bool) -> dict:
+def payload(body: dict, model: str, stream: bool, url: str = "", session: str = "") -> dict:
     """Убирает поля, которые понимают только Google и наш сайт: строгие API на них отвечают 400."""
     out = {k: v for k, v in body.items() if k not in ("reasoning_effort", "stream_id")}
     out["model"], out["stream"] = model, stream
@@ -67,6 +69,7 @@ def payload(body: dict, model: str, stream: bool) -> dict:
                 {k: v for k, v in call.items() if k != "extra_content"} for call in message["tool_calls"]]}
         messages.append(message)
     out["messages"] = messages
+    out.update(session_cache.hints(url, model, session))
     return out
 
 
@@ -74,18 +77,21 @@ def _error(status: int, text: str) -> str:
     return f"{status}: {' '.join(text.split())[:300]}"
 
 
-async def complete(provider: dict, body: dict, model: str):
+async def complete(provider: dict, body: dict, model: str, session: str = ""):
     """Ответ без потока: (status, content, content_type)."""
     status, content = 502, b'{"error":{"message":"no response"}}'
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        for key in provider["keys"]:
+        for key in session_cache.order(session, provider["keys"]):
             try:
                 resp = await client.post(f"{provider['url']}/chat/completions",
-                                         json=payload(body, model, False), headers=_headers(key))
+                                         json=payload(body, model, False, provider["url"], session),
+                                         headers=_headers(key))
             except httpx.HTTPError as exc:
                 return 502, f'{{"error":{{"message":"{exc.__class__.__name__}"}}}}'.encode(), "application/json"
             status, content = resp.status_code, resp.content
             if status not in NEXT_KEY:
+                if status < 300:
+                    session_cache.remember(session, key)
                 break
     return status, content, "application/json"
 
@@ -93,16 +99,19 @@ async def complete(provider: dict, body: dict, model: str):
 async def stream(st: dict, provider: dict, body: dict, model: str, append_sse, emit_error):
     """Пересылает SSE агрегатора в буфер потока. Следующий ключ пробуется только до начала ответа."""
     last = "нет ответа"
+    session = st.get("session", "")
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            for key in provider["keys"]:
+            for key in session_cache.order(session, provider["keys"]):
                 async with client.stream("POST", f"{provider['url']}/chat/completions",
-                                         json=payload(body, model, True), headers=_headers(key)) as resp:
+                                         json=payload(body, model, True, provider["url"], session),
+                                         headers=_headers(key)) as resp:
                     if resp.status_code >= 300:
                         last = _error(resp.status_code, (await resp.aread()).decode("utf-8", "ignore"))
                         if resp.status_code in NEXT_KEY:
                             continue
                         break
+                    session_cache.remember(session, key)
                     async for line in resp.aiter_lines():
                         if st.get("cancelled"):
                             return
