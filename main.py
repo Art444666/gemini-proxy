@@ -22,6 +22,7 @@ from narration import Narration
 import compact
 from assistant import assistant_handler, tts_handler
 from telegram_user import login_handler as telegram_login_handler
+import providers
 import sandbox_store
 import share
 import websearch
@@ -111,7 +112,8 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
                 b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY",
-                b"OWNER_PASSWORD", b"INVITE_CODE")
+                b"OWNER_PASSWORD", b"INVITE_CODE") + tuple(
+                f"AGG_{n.upper()}_{kind}".encode() for n in providers.PROVIDERS for kind in ("URL", "KEY"))
 SANDBOX_LEAK = False
 
 
@@ -1380,15 +1382,29 @@ async def chat_handler(request: Request):
     if failure is not None:
         return failure
 
+    stream = body.get("stream") is True
+    # только веб-чат просит убирать мысли вслух; в Google это поле не уходит
+    quiet = body.pop("quiet_tools", None) is True
+    model = str(body.get("model") or "")
+
+    external = providers.resolve(model)
+    if external:
+        provider, name = external
+        if not stream:
+            status, content, ctype = await providers.complete(provider, body, name)
+            return Response(content=content, status_code=status, media_type=ctype)
+        stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
+        st, created = register_stream(stream_id)
+        if created:
+            STREAM_TASKS[stream_id] = asyncio.create_task(
+                providers.stream(st, provider, body, name, append_sse, emit_error))
+        return stream_attach_response(stream_id, from_=0)
+
     if not gemini_pool.keys:
         gemini_pool.refresh()
     if not gemini_pool.keys:
         return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
 
-    stream = body.get("stream") is True
-    # только веб-чат просит убирать мысли вслух; в Google это поле не уходит
-    quiet = body.pop("quiet_tools", None) is True
-    model = str(body.get("model") or "")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
@@ -1466,6 +1482,7 @@ async def models_handler(request: Request):
             continue
         seen.add(item["id"])
         data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"]})
+    data += await providers.list_models()
     return JSONResponse(content={"object": "list", "data": data})
 
 

@@ -1622,7 +1622,7 @@ async function models() {
     if (r.status === 401) { location.reload(); return }
     if (!r.ok) throw 0
     const ids = (await r.json()).data.map(m => m.id)
-      .filter(id => /^(gemini|gemma)/.test(id) && !/tts|image|embed|live|audio|robotics|computer-use/.test(id))
+      .filter(id => (id.includes('/') || /^(gemini|gemma)/.test(id)) && !/tts|image|embed|live|audio|robotics|computer-use|whisper|moderation|rerank/.test(id))
       .sort((a, b) => (b.startsWith('gemini') - a.startsWith('gemini')) || b.localeCompare(a, undefined, { numeric: true }))
     const health = await (await fetch('/healthz')).json()
     $('sbox').hidden = !health.sandbox

@@ -62,6 +62,19 @@ The built-in chat page offers model selection, a sandbox (`run_bash`), web searc
 plugins, cross-device sync (`GITHUB_DB_TOKEN`, `GITHUB_DB_REPO`) and password or
 fingerprint login.
 
+## Aggregators
+
+Any OpenAI-compatible API (OpenRouter and others) is added with environment variables in Render,
+no code changes. Pick any Latin name instead of `OPENROUTER`:
+
+| Variable | Value |
+| --- | --- |
+| `AGG_OPENROUTER_URL` | `https://openrouter.ai/api/v1` |
+| `AGG_OPENROUTER_KEY` | key, or several separated by commas |
+| `AGG_OPENROUTER_MODELS` | optional: comma-separated model ids to show (default: all) |
+
+Models appear in the chat as `openrouter/<model id>`. Every signed-in account can use them.
+
 ## Accounts
 
 Sign in with a name and password. `users.json` in the database repo keeps scrypt hashes.
