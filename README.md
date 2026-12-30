@@ -86,7 +86,8 @@ Settings → Аккаунт. `LOCK_MINUTES` forces it for everyone.
 
 - The owner account (`OWNER_NAME`, default `1f`) keeps all data that existed before accounts.
   Its password is `OWNER_PASSWORD` (falls back to `APP_PASSWORD`) until changed in the chat.
-- Registration needs an invite code: the owner sees it in Settings → Аккаунт, or set `INVITE_CODE`.
+- Registration needs an invite: the owner copies the link in Settings → Аккаунт (`/register#invite=<code>`),
+  so the new person only picks a name and a password. Set `INVITE_CODE` to change the code.
 - Other accounts store chats in `users/<id>/`. They have no sandbox: it runs commands on the server.
 - All accounts share the server's Gemini keys. `APP_PASSWORD` must stay set: stored tokens are
   encrypted with a key derived from it.

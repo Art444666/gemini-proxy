@@ -967,6 +967,7 @@ if (window.marked) marked.setOptions({ breaks: true, gfm: true })
 // Внешняя картинка в ответе модели может унести данные в адресе: показываем ссылку, а не грузим
 if (window.DOMPurify) DOMPurify.addHook('afterSanitizeAttributes', node => {
   if (node.nodeName === 'A' && node.hasAttribute('href')) { node.setAttribute('target', '_blank'); node.setAttribute('rel', 'noopener noreferrer') }
+  if (node.nodeName === 'INPUT' && node.getAttribute('type')?.toLowerCase() === 'image') return node.remove()  // тоже грузит адрес
   if (node.nodeName !== 'IMG') return
   const src = node.getAttribute('src') || ''
   if (/^(data:|blob:|\/files\/)/i.test(src)) return
@@ -2007,6 +2008,8 @@ async function reply(chatRef) {
 function autoPreview(chat) {
   const last = chat.messages[chat.messages.length - 1]
   if (last?.role !== 'assistant' || typeof last.content !== 'string') return
+  // после чужого текста (поиск, MCP, почта) скрипты страницы сами не запускаются
+  if (chat.messages.some(m => m.role === 'tool' && m.name !== 'run_bash' && !String(m.name).startsWith('memory_'))) return
   const page = [...last.content.matchAll(/^```html[^\n]*\n((?:(?!^```)[\s\S])*?<\/html>)\s*^```/gim)].pop()
   if (page) openEditor(page[1], 'html')
 }
@@ -3687,7 +3690,13 @@ $('settings-btn').addEventListener('click', async () => {
     if (info.id !== ACCOUNT.id) return
     showName(info.name)
     $('acc-invite').hidden = !info.invite
-    if (info.invite) $('acc-invite').textContent = 'Код приглашения для регистрации: ' + info.invite + '. Аккаунты: ' + info.users.join(', ')
+    if (info.invite) {
+      const link = location.origin + '/register#invite=' + encodeURIComponent(info.invite)
+      const copy = el('button', { type: 'button', className: 'ui-btn', textContent: 'Скопировать ссылку-приглашение', onclick: async () => {
+        try { await navigator.clipboard.writeText(link); copy.textContent = 'Скопировано' } catch { prompt('Ссылка-приглашение', link) }
+      } })
+      $('acc-invite').replaceChildren('Отправь ссылку только своим: по ней любой создаст аккаунт на твоих ключах. Аккаунты: ' + info.users.join(', ') + ' ', copy)
+    }
   } catch {}
 })
 $('acc-item').addEventListener('click', () => { $('settings-btn').click(); [...document.querySelectorAll('.set-nav [data-pane]')].find(b => b.textContent.trim() === 'Аккаунт')?.click() })

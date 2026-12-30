@@ -138,6 +138,14 @@ for (const b of document.querySelectorAll('.eye')) b.onclick = e => {
 for (const f of document.forms) f.onsubmit = () => { const b = f.querySelector('.go'); b.disabled = true; b.textContent = f.id === 'in' ? 'Входим…' : 'Создаём…' }
 addEventListener('pageshow', e => { if (e.persisted) location.reload() })
 show('__MODE__')
+const invite = new URLSearchParams(location.hash.slice(1)).get('invite')
+if (invite) {
+  const up = document.getElementById('up')
+  up.elements.invite.value = invite
+  up.elements.invite.closest('label').hidden = true
+  up.action = '/register' + location.hash  // код не теряется, если имя занято
+  show('up')
+}
 fp.onclick = async () => {
   try {
     const { challenge } = await post('/passkey/login/options', {})
@@ -414,6 +422,8 @@ class AuthGate:
                 return await failed(scope, receive, send)
         if path in ("/login", "/register") and method == "POST":
             return await (await sign_in(request, path == "/register"))(scope, receive, send)
+        if path == "/register" and method == "GET":  # ссылка-приглашение: код в #, в логи не попадает
+            return await page(status=200, mode="up")(scope, receive, send)
         if path == "/account" or path.startswith("/account/"):
             return await (await account_route(request, path))(scope, receive, send)
         if path.startswith("/passkey/") and method == "POST":
