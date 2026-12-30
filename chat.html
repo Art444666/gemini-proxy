@@ -2718,9 +2718,9 @@ try {
 }
 </script>
 <script>
-// Блокировка: кнопка, Ctrl+L, простой; и регистрация отпечатка
+// Блокировка: кнопка, Ctrl+L, простой (если задан LOCK_MINUTES); и регистрация отпечатка
 {
-  let idle = 15 * 60000, touched = 0
+  let idle = Infinity, touched = 0
   const last = () => Number(localStorage.getItem('last-active'))
   const mark = () => localStorage.setItem('last-active', Date.now())
   const leave = () => { window.locking = true; document.body.style.visibility = 'hidden'; location.replace('/chat') }
@@ -2740,7 +2740,7 @@ try {
       if (!r.ok) return
       const data = await r.json()
       if (data.account !== ACCOUNT.id) return leave()
-      idle = data.idle * 1000
+      idle = data.idle ? data.idle * 1000 : Infinity
     } catch {}
   }
   const expired = () => Date.now() - last() > idle

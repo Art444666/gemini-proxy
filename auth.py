@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import ctypes
 import hashlib
 import hmac
@@ -8,6 +9,8 @@ import secrets
 import time
 from urllib.parse import parse_qs
 
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -24,11 +27,15 @@ API_TOKEN = os.environ.pop("PROXY_AUTH_TOKEN", "").strip()
 SECRET = os.environ.pop("SESSION_SECRET", "").strip()
 # ключ для токенов плагинов в базе: должен быть одинаковым после перезапуска
 SEAL_KEY = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), (SECRET or "plugin-secrets").encode(), 200_000)
+STABLE_SECRET = bool(SECRET)  # без SESSION_SECRET ключ подписи берётся из базы, см. load_key
 SECRET = SECRET or secrets.token_hex(32)
 KEY = hmac.new(SECRET.encode(), PASSWORD.encode(), hashlib.sha256).digest()
+KEY_LOCK = asyncio.Lock()
 COOKIE = "session"
-IDLE = max(1, int(os.getenv("LOCK_MINUTES", "") or 15)) * 60  # блокировка после простоя
-TTL = IDLE + 90  # клиент продлевает сессию не чаще раза в минуту
+# 0 — не блокировать после простоя: вход сохраняется на устройстве
+IDLE = max(0, int(os.getenv("LOCK_MINUTES", "") or 0)) * 60
+DAYS = max(1, int(os.getenv("SESSION_DAYS", "") or 30))
+TTL = IDLE + 90 if IDLE else DAYS * 86400  # клиент продлевает сессию не чаще раза в минуту
 LIMIT, TOTAL_LIMIT, WINDOW = 10, 50, 900
 PUBLIC = {"/", "/health", "/healthz"}
 FAILS = {}  # id аккаунта или вид проверки -> время неудачных попыток
@@ -142,10 +149,73 @@ def sign(text):
     return hmac.new(KEY, str(text).encode(), hashlib.sha256).hexdigest()
 
 
+async def load_key():
+    """Ключ подписи, переживающий перезапуск: случайное число, зашифрованное в базе.
+    Ошибка базы — 503, а не новый ключ: иначе клиент счёл бы вход недействительным и стёр cookie."""
+    global KEY, STABLE_SECRET
+    if STABLE_SECRET or not PASSWORD:
+        return
+    async with KEY_LOCK:
+        if STABLE_SECRET:
+            return
+        import sync_store  # здесь, а не сверху: sync_store сам импортирует auth
+        cipher = Fernet(base64.urlsafe_b64encode(SEAL_KEY))
+        try:
+            if sync_store.TOKEN:
+                seed = await _database_seed(sync_store, cipher)
+            elif accounts.FILE is not None:
+                seed = _file_seed(accounts.FILE.with_name("session.key"), cipher)
+            else:
+                return  # без базы и аккаунты не переживают перезапуск
+        except (httpx.HTTPError, OSError, ValueError, KeyError) as exc:
+            print(f"[auth] ключ входа не прочитан: {exc.__class__.__name__}", flush=True)
+            raise accounts.AccountError("База недоступна, попробуйте позже", 503)
+        KEY = hmac.new(seed, PASSWORD.encode(), hashlib.sha256).digest()
+        STABLE_SECRET = True
+
+
+def _open_seed(cipher, data: bytes):
+    try:
+        return cipher.decrypt(data)
+    except InvalidToken:  # сменили APP_PASSWORD: создаём новый, все входят заново
+        return None
+
+
+def _file_seed(path, cipher) -> bytes:
+    if path.exists() and (seed := _open_seed(cipher, path.read_bytes())):
+        return seed
+    seed = secrets.token_bytes(32)
+    path.write_bytes(cipher.encrypt(seed))
+    return seed
+
+
+async def _database_seed(sync_store, cipher) -> bytes:
+    url = f"{sync_store.API}/repos/{sync_store.REPO}/contents/session.key"
+    headers = {"Authorization": f"Bearer {sync_store.TOKEN}", "Accept": "application/vnd.github+json"}
+    async with httpx.AsyncClient(headers=headers, timeout=30) as client:
+        for _ in range(3):
+            response = await client.get(url)
+            body = {"message": "session key"}
+            if response.status_code != 404:
+                response.raise_for_status()
+                info = response.json()
+                seed = _open_seed(cipher, base64.b64decode(info["content"]))
+                if seed:
+                    return seed
+                body["sha"] = info["sha"]
+            seed = secrets.token_bytes(32)
+            body["content"] = base64.b64encode(cipher.encrypt(seed)).decode()
+            response = await client.put(url, json=body)
+            if response.status_code not in (409, 422):  # иначе ключ создал другой экземпляр
+                response.raise_for_status()
+                return seed
+    raise ValueError("session.key")
+
+
 def start_session(response, uid):
     body = f"{uid}.{accounts.USERS[uid]['ver']}.{int(time.time()) + TTL}"
     response.set_cookie(COOKIE, f"{body}.{sign(body)}", max_age=TTL,
-                        httponly=True, secure=True, samesite="strict")
+                        httponly=True, secure=True, samesite="lax")
     return response
 
 
@@ -331,6 +401,13 @@ class AuthGate:
             return await send({"type": "websocket.close", "code": 1008})
         request = Request(scope, receive)
         path, method = scope["path"], scope["method"]
+        if path not in ("/health", "/healthz"):
+            try:
+                await load_key()
+            except accounts.AccountError as exc:
+                failed = (page(exc.message, exc.status) if path in ("/chat", "/login", "/register")
+                          else JSONResponse({"error": exc.message}, exc.status))
+                return await failed(scope, receive, send)
         if path in ("/login", "/register") and method == "POST":
             return await (await sign_in(request, path == "/register"))(scope, receive, send)
         if path == "/account" or path.startswith("/account/"):
@@ -347,9 +424,11 @@ class AuthGate:
             return await response(scope, receive, send)
         if path == "/logout" and method == "POST":
             response = RedirectResponse("/chat", 303)
-            response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="strict")
+            response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="lax")
             return await response(scope, receive, send)
         try:
+            if path in ("/health", "/healthz") and request.cookies.get(COOKIE):
+                await load_key()
             uid = None if path in ("/health", "/healthz") and not request.cookies.get(COOKIE) else await session_user(request)
         except accounts.AccountError as exc:
             return await JSONResponse({"error": exc.message}, exc.status)(scope, receive, send)

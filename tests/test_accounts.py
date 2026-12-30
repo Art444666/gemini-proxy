@@ -147,6 +147,8 @@ class GitHubStorageTest(unittest.TestCase):
                 data, sha = files[path]
                 return httpx.Response(200, json={"sha": str(sha), "encoding": "base64",
                                                  "content": base64.b64encode(json.dumps(data).encode()).decode()})
+            if path == "session.key":
+                return httpx.Response(200, json={})
             body, sha = json.loads(request.content), files.get(path, (None, 0))[1]
             if body.get("sha") != (str(sha) if sha else None):
                 return httpx.Response(409)
@@ -171,3 +173,53 @@ class GitHubStorageTest(unittest.TestCase):
             self.assertNotIn("secret-pass", json.dumps(files["users.json"][0]))
         finally:
             httpx.AsyncClient, sync_store.TOKEN = real, token
+
+
+class RememberLoginTest(unittest.TestCase):
+    """Вход переживает перезапуск сервера, у каждого аккаунта свой."""
+
+    def test_cookie_survives_restart(self):
+        files = {}
+
+        def handler(request):
+            path = request.url.path.split("/contents/")[1]
+            if request.method == "GET":
+                if path not in files:
+                    return httpx.Response(404)
+                return httpx.Response(200, json={"sha": "1", "encoding": "base64", "content": files[path]})
+            files[path] = json.loads(request.content)["content"]
+            return httpx.Response(200, json={})
+
+        def restart():
+            auth.KEY, auth.STABLE_SECRET = os.urandom(32), False
+            accounts.USERS.clear()
+            accounts.LOADED = False
+
+        real, token, key, stable = httpx.AsyncClient, sync_store.TOKEN, auth.KEY, auth.STABLE_SECRET
+        httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+        sync_store.TOKEN = "t"
+        auth.FAILS.clear()
+        try:
+            restart()
+            owner, friend = client(), client()
+            response = sign_in(owner, "1f", auth.PASSWORD)
+            self.assertIn(f"Max-Age={30 * 86400}", response.headers["set-cookie"])
+            self.assertEqual(register(friend, "friend").status_code, 303)
+            ids = uid_of(owner), uid_of(friend)
+            restart()
+            self.assertEqual((uid_of(owner), uid_of(friend)), ids)
+            self.assertNotEqual(*ids)
+            self.assertEqual(owner.post("/touch").json()["idle"], 0)
+
+            restart()  # база недоступна: 503, вход не сбрасывается
+            works = httpx.AsyncClient
+            httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(500)), **kw)
+            self.assertEqual(friend.post("/touch").status_code, 503)
+            httpx.AsyncClient = works
+            self.assertEqual(uid_of(friend), ids[1])
+
+            self.assertEqual(friend.post("/logout").status_code, 303)
+            self.assertEqual(friend.get("/account").status_code, 401)
+            self.assertEqual(uid_of(owner), ids[0])
+        finally:
+            httpx.AsyncClient, sync_store.TOKEN, auth.KEY, auth.STABLE_SECRET = real, token, key, stable
