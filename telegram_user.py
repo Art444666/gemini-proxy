@@ -5,9 +5,10 @@
   * Код (code → resend → sign) — Telegram сначала пытается доставить код
     в приложение (SentCodeTypeApp), потом SMS/звонок; force_sms=True — SMS.
 
-Подтверждение действий в браузере НЕ требуется. Перед каждым вызовом
-инструмента проверяется валидность сессии (is_user_authorized); аргументы
-валидируются в check(); для WRITE действует throttle() от рассылок.
+Изменяющее действие выполняется, только если клиент вернул то же значение
+confirm, что получил от tg_resolve и показал пользователю. Перед каждым вызовом
+проверяется сессия (is_user_authorized), аргументы — в check(), для WRITE
+действует throttle() от рассылок.
 
 Сессия попадает в браузер и базу только зашифрованной ключом сервера.
 """
@@ -520,7 +521,7 @@ async def describe(client, tool: str, args: dict) -> dict:
     return info
 
 
-async def act(client, tool: str, args: dict) -> dict:
+async def act(client, tool: str, args: dict, confirmed: str = "") -> dict:
     if tool == "tg_chats":
         limit, unread = number(args, "limit", 20, 50), args.get("unread") is True
         chats = []
@@ -552,6 +553,8 @@ async def act(client, tool: str, args: dict) -> dict:
 
     if tool == "tg_join":
         link = str(args["link"]).strip()
+        if confirmed != link:
+            raise ValueError("Подтверждение не совпадает с действием")
         invite = INVITE.fullmatch(link)
         if invite:
             await client(functions.messages.ImportChatInviteRequest(invite.group(1)))
@@ -563,6 +566,8 @@ async def act(client, tool: str, args: dict) -> dict:
         return {"joined": link}
 
     entity = await resolve(client, one_chat(args))
+    if confirmed != str(utils.get_peer_id(entity)):
+        raise ValueError("Подтверждение не совпадает с получателем: действие отменено")
     if tool == "tg_send":
         reply = str(args.get("reply_to") or "")
         sent = await client.send_message(entity, message_text(args), parse_mode=None,
@@ -585,11 +590,11 @@ async def act(client, tool: str, args: dict) -> dict:
     return {"read": title_of(entity)}
 
 
-async def run(tool: str, args: dict, conf: dict) -> dict:
-    """Без подтверждения. Проверяет: известный инструмент, корректность
-    аргументов, валидность сессии (is_user_authorized), лимит на WRITE."""
+async def run(tool: str, args: dict, conf: dict, confirmed: str = "") -> dict:
     if tool not in READ | WRITE:
         raise ValueError("Неизвестный инструмент")
+    if tool in WRITE and not confirmed:
+        raise ValueError("Нужно подтверждение в браузере")
     if tool == "tg_resolve":
         target = str(args.get("tool") or "")
         if target not in WRITE or not isinstance(args.get("args"), dict):
@@ -605,6 +610,6 @@ async def run(tool: str, args: dict, conf: dict) -> dict:
         async with connected(data["session"], data["api_id"], data["api_hash"]) as client:
             if not await client.is_user_authorized():
                 raise ValueError("Сессия больше не действует: войдите заново")
-            return await act(client, tool, args)
+            return await act(client, tool, args, confirmed)
 
     return await guarded(work())

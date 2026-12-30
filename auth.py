@@ -115,9 +115,13 @@ try {
 const enc = b => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
 const dec = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0))
 const post = async (url, data) => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j }
-const saved = JSON.parse(localStorage.getItem('passkey') || 'null')
+// раз открыт вход, прежние отметки блокировки не нужны
+try { localStorage.removeItem('last-active'); localStorage.removeItem('logout-pending') } catch {}
+// отпечаток у каждого аккаунта свой; 'passkey' — запись прежней версии
+let saved = []
+try { saved = [...Object.values(JSON.parse(localStorage.getItem('passkeys') || '{}')), JSON.parse(localStorage.getItem('passkey') || 'null')].filter(Boolean) } catch {}
 const fp = document.getElementById('fp')
-const canFp = saved && window.PublicKeyCredential
+const canFp = saved.length && window.PublicKeyCredential
 const show = id => {
   for (const f of ['in', 'up']) document.getElementById(f).hidden = f !== id
   for (const b of document.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed', b.dataset.show === id)
@@ -137,8 +141,8 @@ show('__MODE__')
 fp.onclick = async () => {
   try {
     const { challenge } = await post('/passkey/login/options', {})
-    const c = await navigator.credentials.get({ publicKey: { challenge: dec(challenge), userVerification: 'required', allowCredentials: [{ type: 'public-key', id: dec(saved.id) }] } })
-    await post('/passkey/login', { challenge, passkey: saved.passkey, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) } } })
+    const c = await navigator.credentials.get({ publicKey: { challenge: dec(challenge), userVerification: 'required', allowCredentials: saved.map(s => ({ type: 'public-key', id: dec(s.id) })) } })
+    await post('/passkey/login', { challenge, passkey: saved.find(s => s.id === c.id).passkey, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) } } })
     location.replace('/chat')
   } catch (e) { document.getElementById('msg').textContent = e.name === 'NotAllowedError' ? 'Отменено' : e.message }
 }

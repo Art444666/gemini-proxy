@@ -53,7 +53,7 @@ class FakeClient:
     async def disconnect(self):
         pass
 
-    async def send_code_request(self, phone):
+    async def send_code_request(self, phone, force_sms=False):
         self.log.append(("code", phone))
         return types.auth.SentCode(type=types.auth.SentCodeTypeApp(5), phone_code_hash="h")
 
@@ -67,6 +67,9 @@ class FakeClient:
 
     async def is_user_authorized(self):
         return self.authorized
+
+    async def get_entity(self, key):
+        raise ValueError(key)  # как Telethon: не в кэше, поиск идёт по диалогам
 
     async def iter_dialogs(self, limit=None):
         for d in (Dialog(user(7, "Мама"), "Мама", 2), Dialog(user(8, "Боб"), "Боб"),
@@ -162,8 +165,8 @@ class TelegramUserTest(unittest.TestCase):
             self.call("tg_read", {"chat": "7"})
 
     def test_credentials_are_validated(self):
-        good = {"api_id": "1", "api_hash": HASH, "phone": "+49 151 1234-5678"}
-        self.assertEqual(tg.credentials(good), (1, HASH, "+4915112345678"))
+        good = {"api_id": "12345", "api_hash": HASH, "phone": "+49 151 1234-5678"}
+        self.assertEqual(tg.credentials(good), (12345, HASH, "+4915112345678"))
         for key, bad in (("api_id", "x"), ("api_hash", "123"), ("phone", "0151")):
             with self.assertRaises(ValueError):
                 tg.credentials({**good, key: bad})
@@ -171,7 +174,7 @@ class TelegramUserTest(unittest.TestCase):
             tg.unpack("не тот шифртекст")
 
     def test_login_with_code_and_2fa_keeps_session_encrypted(self):
-        sent = asyncio.run(tg.send_code({"api_id": "1", "api_hash": HASH, "phone": "+4915112345678"}))
+        sent = asyncio.run(tg.send_code({"api_id": "12345", "api_hash": HASH, "phone": "+4915112345678"}))
         self.assertTrue(sent["in_app"])
         self.assertNotIn("SESSION", sent["pending"])
         FakeClient.need_password = True

@@ -802,6 +802,7 @@ aside>.x-btn{display:none}
   <div class="setting-row"><input id="acc-old" type="password" placeholder="Старый пароль" autocomplete="current-password"><input id="acc-new" type="password" placeholder="Новый пароль, от 8 символов" autocomplete="new-password" maxlength="128"><button type="button" class="ui-btn" id="acc-pass">Сменить пароль</button></div>
   <div class="setting-help" id="acc-msg" role="status"></div>
   <div class="setting-help" id="acc-invite" hidden></div>
+  <div class="setting-row"><label for="acc-lock">Автоблокировка</label><select id="acc-lock"><option value="0">Выключена</option><option value="5">Через 5 минут</option><option value="15">Через 15 минут</option><option value="60">Через час</option></select></div>
   <div class="setting-row"><button class="ui-btn" id="fp-add">Добавить вход по отпечатку</button></div>
   <form class="setting-row" method="post" action="/logout" onsubmit="try { localStorage.setItem('locked', Date.now()) } catch {}"><button class="ui-btn">Выйти из аккаунта</button></form>
 
@@ -2763,16 +2764,31 @@ try {
 <script>
 // Блокировка: кнопка, Ctrl+L, простой (если задан LOCK_MINUTES); и регистрация отпечатка
 {
-  let idle = Infinity, touched = 0
+  let server = Infinity, touched = 0
+  // своя настройка на каждый аккаунт и устройство; LOCK_MINUTES на сервере может сделать срок только короче
+  const own = () => Number(store.get('lock-minutes')) * 60000 || Infinity
+  const limit = () => Math.min(server, own())
+  // пока идёт ответ или голосовой разговор, не блокируем
+  const busy = () => window.voiceOn || chats.some(c => c.running)
   const last = () => Number(localStorage.getItem('last-active'))
   const mark = () => localStorage.setItem('last-active', Date.now())
   const leave = () => { window.locking = true; document.body.style.visibility = 'hidden'; location.replace('/chat') }
   const lock = async () => {
     if (window.locking) return
     window.locking = true
+    if ($('text').value) store.set('draft', $('text').value)  // черновик вернётся после входа
     document.body.style.visibility = 'hidden'
+    localStorage.setItem('logout-pending', ACCOUNT.id)
+    await Promise.race([syncNow(), new Promise(done => setTimeout(done, 3000))])
+    logout()
+  }
+  // без связи cookie не стереть: прячем страницу и повторяем, пока сервер не ответит
+  const logout = async () => {
+    try {
+      const r = await fetch('/logout', { method: 'POST', redirect: 'manual' })
+      if (r.status >= 500) throw new Error(r.status)
+    } catch { return setTimeout(logout, 3000) }
     localStorage.setItem('locked', Date.now())
-    try { await fetch('/logout', { method: 'POST' }) } catch {}
     location.replace('/chat')
   }
   const touch = async () => {
@@ -2783,19 +2799,29 @@ try {
       if (!r.ok) return
       const data = await r.json()
       if (data.account !== ACCOUNT.id) return leave()
-      idle = data.idle ? data.idle * 1000 : Infinity
+      server = data.idle ? data.idle * 1000 : Infinity
     } catch {}
   }
-  const expired = () => Date.now() - last() > idle
+  const expired = () => !busy() && Date.now() - last() > limit()
   const active = () => {
     if (window.locking) return
     if (expired()) return lock()
     if (Date.now() - last() > 1000) mark()
     if (Date.now() - touched > 60000) touch()
   }
-  mark(); touch()
+  // вкладку закрыли и вернулись позже срока или блокировка не дошла до сервера
+  if (localStorage.getItem('logout-pending') === ACCOUNT.id || (last() && expired())) lock()
+  else {
+    mark(); touch()
+    const draft = store.get('draft')
+    if (draft && !$('text').value) { $('text').value = draft; $('text').dispatchEvent(new Event('input', { bubbles: true })) }
+    store.del('draft')
+  }
+  const select = document.getElementById('acc-lock')
+  select.value = store.get('lock-minutes') || '0'
+  select.onchange = () => { mark(); store.set('lock-minutes', select.value) }
   for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(type, active, { capture: true, passive: true })
-  setInterval(() => { if (chats.some(c => c.running)) active(); else if (expired()) lock() }, 5000)
+  setInterval(() => { if (busy()) { mark(); if (Date.now() - touched > 60000) touch() } else if (expired()) lock() }, 5000)
   document.addEventListener('visibilitychange', () => { if (!document.hidden && expired()) lock() })
   addEventListener('storage', e => { if (e.key === 'locked') leave() })
   addEventListener('pageshow', e => { if (e.persisted) location.reload() })
@@ -2829,7 +2855,9 @@ try {
         authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }
       } })
       const { passkey } = await post('/passkey/register', { challenge, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), attestationObject: enc(c.response.attestationObject) } } })
-      localStorage.setItem('passkey', JSON.stringify({ id: c.id, passkey }))
+      let all = {}
+      try { all = JSON.parse(localStorage.getItem('passkeys')) || {} } catch {}
+      localStorage.setItem('passkeys', JSON.stringify({ ...all, [ACCOUNT.id]: { id: c.id, passkey } }))
       input.remove()
       button.textContent = 'Отпечаток добавлен'
     } catch (error) { button.textContent = error.name === 'NotAllowedError' ? 'Отменено, нажми ещё раз' : 'Ошибка: ' + error.message }

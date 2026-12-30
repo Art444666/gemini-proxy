@@ -226,7 +226,7 @@ def _trim_result(result, limit: int = LIMIT) -> str:
 
 async def run_tool(tool: str, args: dict, conf: dict, confirmed: str = "") -> str:
     if tool in telegram_user.READ | telegram_user.WRITE:
-        result = await telegram_user.run(tool, args, conf)
+        result = await telegram_user.run(tool, args, conf, confirmed)
         return _trim_result(result)
     async with httpx.AsyncClient(timeout=30) as client:
         result = await GROUPS[tool](client, tool, args, conf)

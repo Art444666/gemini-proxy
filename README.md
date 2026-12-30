@@ -81,7 +81,8 @@ Sign in with a name and password. `users.json` in the database repo keeps scrypt
 
 The login is remembered on the device in a cookie for `SESSION_DAYS` (30) days after the last visit
 and survives server restarts: the signing key comes from `SESSION_SECRET` or, without it, from
-`session.key` in the database repo. To lock after inactivity set `LOCK_MINUTES` (off by default).
+`session.key` in the database repo. Auto-lock is off by default; each account can turn it on per device in
+Settings → Аккаунт. `LOCK_MINUTES` forces it for everyone.
 
 - The owner account (`OWNER_NAME`, default `1f`) keeps all data that existed before accounts.
   Its password is `OWNER_PASSWORD` (falls back to `APP_PASSWORD`) until changed in the chat.
