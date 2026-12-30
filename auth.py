@@ -147,10 +147,19 @@ if (invite) {
   show('up')
 }
 fp.onclick = async () => {
+  // при нескольких отпечатках аккаунт выбирается по имени в поле входа
+  const field = document.querySelector('#in [name=name]'), typed = field.value.trim().toLowerCase()
+  let list = saved
+  if (typed) {
+    list = saved.filter(s => s.name?.toLowerCase() === typed)
+    if (!list.length) list = saved.filter(s => !s.name)
+  }
+  const ask = !typed && saved.length > 1 ? 'Впишите имя аккаунта и нажмите ещё раз' : !list.length ? 'Для этого аккаунта отпечаток не добавлен' : ''
+  if (ask) { document.getElementById('msg').textContent = ask; field.focus(); return }
   try {
     const { challenge } = await post('/passkey/login/options', {})
-    const c = await navigator.credentials.get({ publicKey: { challenge: dec(challenge), userVerification: 'required', allowCredentials: saved.map(s => ({ type: 'public-key', id: dec(s.id) })) } })
-    await post('/passkey/login', { challenge, passkey: saved.find(s => s.id === c.id).passkey, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) } } })
+    const c = await navigator.credentials.get({ publicKey: { challenge: dec(challenge), userVerification: 'required', allowCredentials: list.map(s => ({ type: 'public-key', id: dec(s.id) })) } })
+    await post('/passkey/login', { challenge, passkey: list.find(s => s.id === c.id).passkey, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) } } })
     location.replace('/chat')
   } catch (e) { document.getElementById('msg').textContent = e.name === 'NotAllowedError' ? 'Отменено' : e.message }
 }

@@ -2860,7 +2860,7 @@ try {
       const { passkey } = await post('/passkey/register', { challenge, credential: { id: c.id, rawId: enc(c.rawId), type: c.type, response: { clientDataJSON: enc(c.response.clientDataJSON), attestationObject: enc(c.response.attestationObject) } } })
       let all = {}
       try { all = JSON.parse(localStorage.getItem('passkeys')) || {} } catch {}
-      localStorage.setItem('passkeys', JSON.stringify({ ...all, [ACCOUNT.id]: { id: c.id, passkey } }))
+      localStorage.setItem('passkeys', JSON.stringify({ ...all, [ACCOUNT.id]: { id: c.id, passkey, name: ACCOUNT.name } }))
       input.remove()
       button.textContent = 'Отпечаток добавлен'
     } catch (error) { button.textContent = error.name === 'NotAllowedError' ? 'Отменено, нажми ещё раз' : 'Ошибка: ' + error.message }
@@ -3664,6 +3664,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') accMenu(fals
 // аккаунт: имя на кнопке, переименование, пароль, код приглашения
 const showName = name => {
   ACCOUNT.name = name
+  try {  // имя у сохранённого отпечатка: по нему страница входа выбирает аккаунт
+    const all = JSON.parse(localStorage.getItem('passkeys')) || {}
+    if (all[ACCOUNT.id] && name) localStorage.setItem('passkeys', JSON.stringify({ ...all, [ACCOUNT.id]: { ...all[ACCOUNT.id], name } }))
+  } catch {}
   $('acc-name').value = name
   if (!name) return
   $('acc-btn').querySelector('b').textContent = [...name][0].toUpperCase()
