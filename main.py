@@ -10,6 +10,7 @@ from urllib.parse import quote
 import asyncio
 import ctypes
 import random
+import re
 import sys
 import subprocess
 import tempfile
@@ -1206,6 +1207,42 @@ async def sandbox_run(request: Request):
         "output": output or "Executed successfully with no output.",
         "files": files,
     })
+
+
+@app.post("/sandbox/file")
+async def sandbox_file(request: Request):
+    """send_file с path: готовый файл из песочницы, в том числе двоичный."""
+    blocked = guard(request)
+    if blocked is not None:
+        return blocked
+    if SANDBOX_LEAK:
+        return error_response("Песочница отключена: из неё видны секреты сервера.", 403)
+    if owner_only_blocked(request):
+        return error_response("Песочница доступна только владельцу сайта.", 403)
+    try:
+        body = await request.json()
+        path = str(body["path"])
+        name = str(body.get("filename") or "") or os.path.basename(path)
+    except Exception:
+        return error_response("Нужно поле path.", 400)
+
+    os.makedirs(SANDBOX_CWD, exist_ok=True)
+    await sandbox_store.store.restore(SANDBOX_CWD)
+    try:  # относительный путь считается от папки песочницы, наружу read_file не пустит
+        data = sandbox_store.read_file(os.path.join(SANDBOX_CWD, path), SANDBOX_CWD, MAX_INLINE_FILE_BYTES)
+    except (OSError, ValueError):
+        data = None
+    if data is None:
+        return error_response(
+            f"Файл не отправлен: его нет, это не обычный файл, он вне {SANDBOX_CWD} "
+            f"или больше {MAX_INLINE_FILE_BYTES} байт.", 404)
+
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip()[-120:] or "file"
+    mime = _guess_mime(os.path.splitext(name)[1])
+    fid = uuid.uuid4().hex
+    store_file(fid, {"filename": name, "content": base64.b64encode(data).decode("ascii"),
+                     "is_binary": True, "mime": mime})
+    return JSONResponse({"name": name, "size": len(data), "url": f"/files/download/{fid}", "mime": mime})
 
 
 @app.get("/chat")
