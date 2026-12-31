@@ -443,6 +443,17 @@ footer.composer{position:relative}
 /* окно настроек */
 #settings{position:fixed;inset:0;z-index:180;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;animation:fadeIn .15s both}
 #settings[hidden]{display:none}
+#sub-win{z-index:800;align-items:center;padding-top:0}
+#sub-win .palette{position:relative;width:min(860px,94vw);height:min(640px,90dvh);display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:32px 24px calc(28px + env(safe-area-inset-bottom));text-align:center;overflow:auto;border-radius:18px;background:radial-gradient(120% 80% at 50% 0,rgba(124,58,237,.45),transparent 70%),var(--bg-elev)}
+#sub-win .star{font-size:64px;width:120px;height:120px;flex:none;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,#a855f7,#6366f1);color:#fff;box-shadow:0 0 60px rgba(168,85,247,.7)}
+#sub-win h2{margin:0;font-size:clamp(22px,5vw,32px)}
+#sub-win .plan{font-size:clamp(40px,11vw,68px);font-weight:800;background:linear-gradient(90deg,#c084fc,#818cf8,#f0abfc);-webkit-background-clip:text;background-clip:text;color:transparent}
+#sub-win p{margin:0;max-width:420px;line-height:1.55}
+#sub-win button{min-height:48px;min-width:220px;border:0;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;font:600 16px inherit;cursor:pointer}
+#sub-win i{position:absolute;bottom:0;color:#d8b4fe;font-style:normal;opacity:0;pointer-events:none;animation:subSpark 3s ease-in infinite}
+@keyframes subSpark{20%{opacity:1}to{transform:translateY(-460px) rotate(180deg);opacity:0}}
+@media (prefers-reduced-motion:reduce){#sub-win i{display:none}}
+@media (max-width:700px){#sub-win{align-items:flex-end}}
 #admin-tab[hidden]{display:none!important}
 .set-win{display:flex;width:min(860px,94vw);height:min(640px,90dvh);background:var(--bg-elev);border:1px solid var(--border);border-radius:18px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.55);animation:popIn .18s}
 .set-nav{width:210px;flex-shrink:0;display:flex;flex-direction:column;gap:2px;padding:14px 10px;background:var(--bg-side);overflow:auto}
@@ -4103,7 +4114,29 @@ function paintBlock(blocked) {
   box.append(el('h2', { textContent: '⛔ Доступ заблокирован' }), el('div', { textContent: 'Вы не можете отправлять сообщения: администратор заблокировал этот аккаунт.' }), out)
   document.body.append(box)
 }
-const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); $('admin-tab').hidden = !info.owner }).catch(() => {})
+const PLAN_TEXT = { pro: 'Больше сообщений для ежедневной работы.', max: 'Для тех, кто общается с ИИ много и подолгу.', 'ultra+': 'Самый высокий уровень: максимум сообщений.' }
+function paintSub(info) {
+  if (!info.notice || !info.badge || $('sub-win')) return
+  const win = el('div', { id: 'sub-win', className: 'overlay' })
+  const card = el('div', { className: 'palette' })
+  card.setAttribute('role', 'dialog')
+  const ok = el('button', { type: 'button', textContent: 'Отлично!', onclick: async () => {
+    win.remove()
+    await fetch('/account/seen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: '{}' }).catch(() => {})
+  } })
+  card.append(el('div', { className: 'star', textContent: '✦' }), el('h2', { textContent: 'Ваша подписка оплачена' }),
+    el('div', { className: 'plan', textContent: info.badge }),
+    el('p', { textContent: 'Поздравляем! 🎉 ' + (PLAN_TEXT[info.badge] || '') }),
+    el('p', { textContent: info.limit + ' сообщений каждые 5 часов. Статус виден рядом с вашим именем.' }), ok)
+  for (let n = 0; n < 18; n++) {
+    const spark = el('i', { textContent: n % 3 ? '✦' : '●' })
+    spark.style.cssText = 'left:' + (4 + n * 37 % 92) + '%;animation-delay:' + (n * 0.37 % 3) + 's;font-size:' + (8 + n % 4 * 4) + 'px'
+    card.append(spark)
+  }
+  win.append(card)
+  document.body.append(win)
+}
+const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
 setInterval(checkAccount, 15000)
 if (!localStorage.getItem(E2E)) askPhrase()

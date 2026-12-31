@@ -429,7 +429,8 @@ async def account_route(request, path):
         if path == "/account" and request.method == "GET":
             info = {"id": uid, "name": accounts.USERS[uid]["name"], "owner": uid == accounts.OWNER,
                     "badge": usage.badge(uid),
-                    "blocked": bool(accounts.USERS[uid].get("blocked"))}
+                    "blocked": bool(accounts.USERS[uid].get("blocked")),
+                    "notice": bool(accounts.USERS[uid].get("notice")), "limit": usage.limit_of(uid)}
             if info["owner"]:
                 info["invite"] = invite_code()
                 info["users"] = [u["name"] for u in accounts.USERS.values()]
@@ -445,6 +446,9 @@ async def account_route(request, path):
                 return denied
             await usage.load()
             await usage.admin_change(data)
+            return JSONResponse({"ok": True})
+        if path == "/account/seen":
+            await accounts.change(lambda users: users[uid].pop("notice", None))
             return JSONResponse({"ok": True})
         if path == "/account/rename":
             return JSONResponse({"name": await accounts.rename(uid, str(data.get("name", "")))})

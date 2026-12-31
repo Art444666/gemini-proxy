@@ -155,6 +155,8 @@ async def admin_change(data):
         if uid not in users or uid == accounts.OWNER:
             raise accounts.AccountError("Этот аккаунт нельзя изменить")
         if plan is not None:
+            if plan != users[uid].get("plan", "free"):
+                users[uid]["notice"] = plan != "free"  # поздравление один раз
             users[uid]["plan"] = plan
         if "limit" in data:
             users[uid]["limit"] = None if limit in (None, "") else int(limit)
