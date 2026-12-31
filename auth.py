@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import accounts
+import usage
 import passkey
 
 try:  # PR_SET_DUMPABLE=0: команды песочницы не прочитают /proc/<pid>/environ и память сервера
@@ -399,8 +400,16 @@ async def account_route(request, path):
         uid = await session_user(request)
         if not uid:
             return JSONResponse({"error": "Нужен вход"}, 401)
+        if path in ("/account/stats", "/account/admin") and request.method == "GET":
+            await usage.load()
+            if path == "/account/stats":
+                return JSONResponse(usage.stats(uid), headers={"Cache-Control": "no-store"})
+            if uid != accounts.OWNER:
+                return JSONResponse({"error": "Только для владельца"}, 403)
+            return JSONResponse({"users": usage.admin_list()}, headers={"Cache-Control": "no-store"})
         if path == "/account" and request.method == "GET":
-            info = {"id": uid, "name": accounts.USERS[uid]["name"], "owner": uid == accounts.OWNER}
+            info = {"id": uid, "name": accounts.USERS[uid]["name"], "owner": uid == accounts.OWNER,
+                    "badge": usage.badge(uid)}
             if info["owner"]:
                 info["invite"] = invite_code()
                 info["users"] = [u["name"] for u in accounts.USERS.values()]
@@ -410,6 +419,12 @@ async def account_route(request, path):
         data = await read_json(request)
         if request.headers.get("x-account") != uid:
             return JSONResponse({"error": "Аккаунт сменился, обновите страницу"}, 409)
+        if path == "/account/admin":
+            if uid != accounts.OWNER:
+                return JSONResponse({"error": "Только для владельца"}, 403)
+            await usage.load()
+            await usage.admin_change(data)
+            return JSONResponse({"ok": True})
         if path == "/account/rename":
             return JSONResponse({"name": await accounts.rename(uid, str(data.get("name", "")))})
         if path == "/account/password":

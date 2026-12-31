@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+import usage
 from accounts import OWNER
 from auth import SEAL_KEY
 
@@ -153,4 +154,5 @@ async def sync_handler(request: Request):
         status = getattr(getattr(exc, "response", None), "status_code", "")
         print("[sync]", exc.__class__.__name__, status)
         return JSONResponse({"error": "База недоступна"}, 503)
+    usage.set_chats(uid, len(result.get("chats") or {}))
     return JSONResponse({**result, "durable": bool(TOKEN)})

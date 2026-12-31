@@ -5,6 +5,7 @@ import os
 import time
 import json
 import uuid
+import usage
 import signal
 from urllib.parse import quote
 import asyncio
@@ -166,6 +167,7 @@ async def lifespan(app: FastAPI):
         lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT)))
     yield
     check.cancel()
+    await usage.flush()
 
 
 app = FastAPI(title="gemini-openai-gateway", lifespan=lifespan)
@@ -1444,21 +1446,51 @@ async def json_chat(url: str, body: dict, keys, session: str = ""):
 
 
 async def chat_handler(request: Request):
+    """Лимиты и статистика поверх обычного чата. Запросы по API-токену (без аккаунта) не считаются."""
     blocked = guard(request)
     if blocked is not None:
         return blocked
     body, failure = await read_chat_body(request)
     if failure is not None:
         return failure
+    # id, присланный клиентом: такой поток переживает обрыв связи
+    given_id = request.headers.get("x-stream-id") or body.pop("stream_id", None)
+    body.pop("stream_id", None)  # Google на незнакомые поля отвечает 400
+    uid = request.scope.get("account")
+    if not uid:
+        return await run_chat(request, body, given_id, given_id)
+    model = str(body.get("model") or "")
+    sid = given_id
+    if sid and stream_key(request, sid) in STREAM_STORE:  # переподключение: уже посчитано
+        return await run_chat(request, body, given_id, sid)
+    sid = sid or uuid.uuid4().hex
+    refusal, turn = await usage.admit(uid, body)
+    if refusal:
+        return error_response(refusal, 429, "rate_limit_error", "daily_limit")
+    sent = {"messages": list(body.get("messages") or [])}
+    response = await run_chat(request, body, given_id, sid)
+    task = STREAM_TASKS.get(stream_key(request, sid))
+    if body.get("stream") is True and task:
+        chunks = STREAM_STORE[stream_key(request, sid)]["chunks"]
 
+        def done(_):
+            failed = any(b'"error"' in c for c in chunks) and not any(b'"delta"' in c for c in chunks)
+            usage.finish(uid, model, sent, turn, chunks, failed)
+
+        task.add_done_callback(done)
+    else:
+        usage.finish(uid, model, sent, turn, [getattr(response, "body", b"")],
+                     getattr(response, "status_code", 500) >= 400)
+    return response
+
+
+async def run_chat(request: Request, body: dict, given_id, sid):
     stream = body.get("stream") is True
     # только веб-чат просит убирать мысли вслух; в Google это поле не уходит
     quiet = body.pop("quiet_tools", None) is True
     model = str(body.get("model") or "")
     session = request.state.session
-    # веб-чат присылает свой id и переподключается; остальным поток после обрыва не нужен
-    given_id = request.headers.get("x-stream-id") or body.pop("stream_id", None)
-    body.pop("stream_id", None)  # Google на незнакомые поля отвечает 400
+    # веб-чат присылает свой id и переподключается; остальным поток после обрыва не нужен (given_id)
 
     external = providers.resolve(model)
     if external:
@@ -1466,7 +1498,7 @@ async def chat_handler(request: Request):
         if not stream:
             status, content, ctype = await providers.complete(provider, body, name, session)
             return Response(content=content, status_code=status, media_type=ctype)
-        stream_id = stream_key(request, given_id or uuid.uuid4().hex)
+        stream_id = stream_key(request, sid or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
             st["session"] = session
@@ -1485,7 +1517,7 @@ async def chat_handler(request: Request):
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
     if stream:
-        stream_id = stream_key(request, given_id or uuid.uuid4().hex)
+        stream_id = stream_key(request, sid or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
             st["session"] = session

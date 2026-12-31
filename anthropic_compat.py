@@ -501,6 +501,8 @@ def _make_request(chat_body: Dict[str, Any], incoming: Any, user: str = "") -> A
         sent = True
         return {"type": "http.request", "body": raw, "more_body": False}
 
+    origin = getattr(incoming, "scope", None) or {}
+    scope["account"] = origin.get("account")  # лимиты действуют и здесь
     return ASGIRequest(scope, receive)
 
 

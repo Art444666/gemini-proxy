@@ -443,6 +443,7 @@ footer.composer{position:relative}
 /* окно настроек */
 #settings{position:fixed;inset:0;z-index:180;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;animation:fadeIn .15s both}
 #settings[hidden]{display:none}
+#admin-tab[hidden]{display:none!important}
 .set-win{display:flex;width:min(860px,94vw);height:min(640px,90dvh);background:var(--bg-elev);border:1px solid var(--border);border-radius:18px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.55);animation:popIn .18s}
 .set-nav{width:210px;flex-shrink:0;display:flex;flex-direction:column;gap:2px;padding:14px 10px;background:var(--bg-side);overflow:auto}
 .set-nav b{font:400 20px var(--font-title);padding:4px 10px 12px}
@@ -769,7 +770,7 @@ aside>.x-btn{display:none}
 </div>
 
 <div id="settings" hidden><div class="set-win" role="dialog" aria-label="Настройки">
-<nav class="set-nav"><b>Настройки</b><button data-pane="general"><i><svg class="ic" aria-hidden="true"><use href="#i-palette"/></svg></i>Общие</button><button data-pane="chat"><i><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg></i>Ответы</button><button data-pane="voice"><i><svg class="ic" aria-hidden="true"><use href="#i-headphones"/></svg></i>Голос</button><button data-pane="helper"><i><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg></i>Помощник</button><button data-pane="memory"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Память</button><button data-pane="data"><i><svg class="ic" aria-hidden="true"><use href="#i-database"/></svg></i>Данные</button><button data-pane="account"><i><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg></i>Аккаунт</button></nav>
+<nav class="set-nav"><b>Настройки</b><button data-pane="general"><i><svg class="ic" aria-hidden="true"><use href="#i-palette"/></svg></i>Общие</button><button data-pane="chat"><i><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg></i>Ответы</button><button data-pane="voice"><i><svg class="ic" aria-hidden="true"><use href="#i-headphones"/></svg></i>Голос</button><button data-pane="helper"><i><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg></i>Помощник</button><button data-pane="memory"><i><svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg></i>Память</button><button data-pane="data"><i><svg class="ic" aria-hidden="true"><use href="#i-database"/></svg></i>Данные</button><button data-pane="account"><i><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg></i>Аккаунт</button><button data-pane="stats"><i><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg></i>Статистика</button><button data-pane="admin" id="admin-tab" hidden><i><svg class="ic" aria-hidden="true"><use href="#i-wrench"/></svg></i>Админ</button></nav>
 <div class="set-main"><header><h2 id="set-title"></h2><button id="set-close" title="Закрыть"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></header><div class="set-body">
 <section data-p="general" hidden>
   <div class="setting-row"><label for="u-theme">Тема</label><select id="u-theme"><option value="night">Полночь</option><option value="warm">Тёплая</option><option value="amoled">AMOLED</option><option value="forest">Лес</option></select></div>
@@ -827,6 +828,8 @@ aside>.x-btn{display:none}
   <div class="setting-help" id="sync-state">Синхронизация: ожидание</div>
 
 </section>
+<section data-p="stats" hidden><div id="stats-box"></div></section>
+<section data-p="admin" hidden><div id="admin-box"></div></section>
 <section data-p="account" hidden>
   <div class="setting-row"><label for="u-base">Базовая модель</label><select id="u-base" style="min-width:0;max-width:100%"></select></div>
   <div class="setting-help" id="u-base-desc"></div>
@@ -3958,6 +3961,73 @@ $('settings-btn').addEventListener('click', async () => {
   } catch {}
 })
 $('acc-item').addEventListener('click', () => { $('settings-btn').click(); [...document.querySelectorAll('.set-nav [data-pane]')].find(b => b.textContent.trim() === 'Аккаунт')?.click() })
+
+// статистика, статусы и админ-панель
+const getJson = async url => { const r = await fetch(url); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j }
+const help = text => el('div', { className: 'setting-help', textContent: text })
+const num = n => n.toLocaleString('ru')
+const paintBadge = badge => {
+  let b = $('plan-badge')
+  if (!b) { b = el('small', { id: 'plan-badge' }); b.style.cssText = 'margin-left:6px;padding:1px 7px;border-radius:99px;background:#7c3aed;color:#fff;font-weight:700'; $('acc-name-label').after(b) }
+  b.textContent = badge || ''
+  b.hidden = !badge
+}
+const statLines = s => {
+  const models = Object.entries(s.models).sort((a, b) => b[1].n - a[1].n)
+  const top = Math.max(1, ...models.map(m => m[1].n))
+  return [
+    help('Сегодня: ' + s.today + (s.limit == null ? ' (без лимита)' : ' из ' + s.limit) + ' · всего сообщений: ' + s.total + ' · чатов: ' + s.chats),
+    help('Потрачено токенов ≈ ' + num(s.tin + s.tout) + ' (запросы ' + num(s.tin) + ', ответы ' + num(s.tout) + ')'),
+    ...models.map(([name, m]) => {
+      const row = help(name + ' — ' + m.n + ' сообщ., ≈' + num(m.tokens) + ' ток.')
+      const bar = el('div')
+      bar.style.cssText = 'height:6px;border-radius:3px;background:#7c3aed;width:' + Math.max(2, 100 * m.n / top) + '%'
+      row.append(bar)
+      return row
+    })
+  ]
+}
+async function paintStats() {
+  try {
+    const s = await getJson('/account/stats')
+    paintBadge(s.badge)
+    $('stats-box').replaceChildren(...statLines(s))
+  } catch (e) { $('stats-box').replaceChildren(help(e.message)) }
+}
+async function paintAdmin() {
+  const box = $('admin-box')
+  const save = async data => {
+    try {
+      const r = await fetch('/account/admin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify(data) })
+      if (!r.ok) throw new Error((await r.json()).error)
+      paintAdmin()
+    } catch (e) { box.prepend(help(e.message)) }
+  }
+  try {
+    const { users } = await getJson('/account/admin')
+    box.replaceChildren(...users.map(u => {
+      const card = el('fieldset', { className: 'set-card' })
+      card.append(el('legend', { textContent: u.name + (u.badge ? ' · ' + u.badge : '') + (u.blocked ? ' · заблокирован' : '') }))
+      if (!u.owner) {
+        const plan = el('select')
+        for (const [value, text] of [['free', 'обычный (30)'], ['pro', 'pro (150)'], ['max', 'max (500)'], ['ultra', 'ultra+ (2000)']]) plan.append(el('option', { value, textContent: text }))
+        plan.value = u.plan
+        plan.onchange = () => save({ id: u.id, plan: plan.value })
+        const limit = el('input', { type: 'number', min: 0, placeholder: 'Свой лимит в день', value: u.custom ?? '' })
+        limit.onchange = () => save({ id: u.id, limit: limit.value })
+        const line = el('div', { className: 'line' })
+        line.append(el('button', { type: 'button', className: 'ui-btn', textContent: 'Сбросить счётчик', onclick: () => save({ id: u.id, reset: true }) }),
+          el('button', { type: 'button', className: 'ui-btn', textContent: u.blocked ? 'Разблокировать' : 'Заблокировать', onclick: () => save({ id: u.id, blocked: !u.blocked }) }))
+        card.append(plan, limit, line)
+      }
+      card.append(...statLines(u))
+      return card
+    }))
+  } catch (e) { box.replaceChildren(help(e.message)) }
+}
+document.querySelector('[data-pane="stats"]').addEventListener('click', paintStats)
+$('admin-tab').addEventListener('click', paintAdmin)
+getJson('/account').then(info => { paintBadge(info.badge); $('admin-tab').hidden = !info.owner }).catch(() => {})
 
 // крестики, чтобы не тыкать мимо окна
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
