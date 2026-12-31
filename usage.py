@@ -8,21 +8,17 @@ import time
 import accounts
 
 PLANS = {"free": ("", 30), "pro": ("pro", 150), "max": ("max", 500), "ultra": ("ultra+", 2000)}
-OFFSET = int(os.getenv("LIMIT_UTC_OFFSET", "") or 3) * 3600  # полночь по этому поясу
+WINDOW = 5 * 3600  # окно открывается первым сообщением
 CALLS = 20  # запросов к ИИ на одно сообщение (инструменты), защита от обхода счётчика
 DATA, LOCK = {}, asyncio.Lock()
 LOADED = False
 TASK = None
 
 
-def _today():
-    return int((time.time() + OFFSET) // 86400)
-
-
 def _record(uid):
     r = DATA.setdefault(uid, {"total": 0, "tin": 0, "tout": 0, "models": {}, "chats": 0})
-    if r.get("day") != _today():
-        r.update(day=_today(), today=0, calls=0)
+    if time.time() >= r.get("start", 0) + WINDOW:
+        r.update(start=0, today=0, calls=0)
     return r
 
 
@@ -97,8 +93,9 @@ async def admit(uid, body):
     messages = [m for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") != "system"]
     turn = not messages or messages[-1].get("role") != "tool"
     if limit is not None and ((turn and r["today"] >= limit) or r["calls"] >= limit * CALLS):
-        left = int(86400 - (time.time() + OFFSET) % 86400)
-        return f"Лимит сообщений на сегодня исчерпан ({limit}). Сброс через {left // 3600} ч {left % 3600 // 60} мин", False
+        left = int((r["start"] or time.time()) + WINDOW - time.time())
+        return f"Лимит сообщений на 5 часов исчерпан ({limit}). Сброс через {left // 3600} ч {left % 3600 // 60} мин", False
+    r["start"] = r["start"] or time.time()
     r["calls"] += 1
     r["today"] += turn
     save_soon()
@@ -136,7 +133,8 @@ def finish(uid, model, body, turn, chunks, failed=False):
 def stats(uid):
     r = _record(uid)
     return {**{k: r[k] for k in ("total", "today", "tin", "tout", "models", "chats")},
-            "limit": limit_of(uid), "badge": badge(uid)}
+            "limit": limit_of(uid), "badge": badge(uid),
+            "reset": int(r["start"] + WINDOW - time.time()) if r["start"] else 0}
 
 
 def admin_list():
@@ -165,7 +163,7 @@ async def admin_change(data):
 
     await accounts.change(apply)
     if data.get("reset"):
-        _record(uid).update(today=0, calls=0)
+        _record(uid).update(start=0, today=0, calls=0)
         save_soon()
 
 

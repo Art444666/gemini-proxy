@@ -395,6 +395,24 @@ async def passkey_route(request, path):
     return JSONResponse({"error": "Не найдено"}, 404)
 
 
+# пароль админки: ADMIN_PASSWORD из окружения, иначе стандартный (в коде только хэш)
+ADMIN_HASH = os.environ.pop("ADMIN_PASSWORD", "").strip()
+ADMIN_HASH = accounts.hash_password(ADMIN_HASH) if ADMIN_HASH else '1030564807d5a7077cf40ab7e3cfc8e8:f01f1855020c9b1a199d2d9ba18a86187ba962c1372ec9bf80f4019a78c334cb'
+
+
+async def admin_denied(request, uid):
+    if uid != accounts.OWNER:
+        return JSONResponse({"error": "Только для владельца"}, 403)
+    given = request.headers.get("x-admin-password", "")
+    key = ("admin", client_ip(request))
+    if not given or not take_attempt(key):
+        return JSONResponse({"error": "Введите пароль админки" if not given else "Слишком много попыток, подождите"}, 403)
+    salt = bytes.fromhex(ADMIN_HASH.partition(":")[0])
+    if await asyncio.to_thread(accounts.hash_password, given, salt) != ADMIN_HASH:
+        return JSONResponse({"error": "Неверный пароль админки"}, 403)
+    succeeded(key)
+
+
 async def account_route(request, path):
     try:
         uid = await session_user(request)
@@ -404,12 +422,14 @@ async def account_route(request, path):
             await usage.load()
             if path == "/account/stats":
                 return JSONResponse(usage.stats(uid), headers={"Cache-Control": "no-store"})
-            if uid != accounts.OWNER:
-                return JSONResponse({"error": "Только для владельца"}, 403)
+            denied = await admin_denied(request, uid)
+            if denied:
+                return denied
             return JSONResponse({"users": usage.admin_list()}, headers={"Cache-Control": "no-store"})
         if path == "/account" and request.method == "GET":
             info = {"id": uid, "name": accounts.USERS[uid]["name"], "owner": uid == accounts.OWNER,
-                    "badge": usage.badge(uid)}
+                    "badge": usage.badge(uid),
+                    "blocked": bool(accounts.USERS[uid].get("blocked"))}
             if info["owner"]:
                 info["invite"] = invite_code()
                 info["users"] = [u["name"] for u in accounts.USERS.values()]
@@ -420,8 +440,9 @@ async def account_route(request, path):
         if request.headers.get("x-account") != uid:
             return JSONResponse({"error": "Аккаунт сменился, обновите страницу"}, 409)
         if path == "/account/admin":
-            if uid != accounts.OWNER:
-                return JSONResponse({"error": "Только для владельца"}, 403)
+            denied = await admin_denied(request, uid)
+            if denied:
+                return denied
             await usage.load()
             await usage.admin_change(data)
             return JSONResponse({"ok": True})

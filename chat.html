@@ -2919,7 +2919,55 @@ function trackChanges(kept) {
 
 function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 2000) }
 
+// сквозное шифрование: ключ из секретной фразы, на сервер не уходит ни фраза, ни ключ
+const E2E = PREFIX + 'e2e_key'
+const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s) }
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0))
+const aesKey = raw => crypto.subtle.importKey('raw', unb64(raw), 'AES-GCM', false, ['encrypt', 'decrypt'])
+const seal = async (key, text) => {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)))
+  return 'e2e:' + b64(iv) + ':' + b64(data)
+}
+const unseal = async (key, box) => {
+  const [, iv, data] = box.split(':')
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(data)))
+}
+async function decryptSync(key, data) {
+  for (const [id, c] of Object.entries(data.chats || {})) if (c.e2e) data.chats[id] = { ...JSON.parse(await unseal(key, c.e2e)), updated: c.updated }
+  for (const name of ['memory', 'prompts']) if (data[name]?.v?.startsWith('e2e:')) data[name] = { ...data[name], v: await unseal(key, data[name].v) }
+  return data
+}
+function askPhrase() {
+  if ($('e2e-box')) return
+  const box = el('div', { id: 'e2e-box' })
+  box.style.cssText = 'position:fixed;inset:0;z-index:900;background:#111;color:#eee;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center'
+  const input = el('input', { type: 'password', placeholder: 'Секретная фраза, от 10 символов' })
+  input.style.cssText = 'width:min(320px,100%);padding:10px;border-radius:10px'
+  const msg = el('div')
+  const go = el('button', { type: 'button', className: 'ui-btn primary', textContent: 'Зашифровать мои чаты' })
+  go.onclick = async () => {
+    if (input.value.length < 10) return void (msg.textContent = 'Слишком коротко')
+    go.disabled = true
+    msg.textContent = 'Проверяю…'
+    try {
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(input.value), 'PBKDF2', false, ['deriveBits'])
+      const raw = b64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('gp-e2e:' + ACCOUNT.id), iterations: 600000 }, base, 256)))
+      const r = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: '{}' })
+      if (!r.ok) throw new Error('База недоступна')
+      const data = await r.json()
+      try { await decryptSync(await aesKey(raw), data) } catch { throw new Error('Неверная фраза') }
+      localStorage.setItem(E2E, raw)
+      box.remove()
+      scheduleSync()
+    } catch (e) { msg.textContent = e.message; go.disabled = false }
+  }
+  box.append(el('h3', { textContent: 'Шифрование чатов' }), el('div', { textContent: 'Придумайте фразу (на другом устройстве введите ту же). Восстановить её нельзя: забудете — чаты из базы не открыть.' }), input, go, msg)
+  document.body.append(box)
+}
+
 async function syncNow() {
+  if (!localStorage.getItem(E2E)) return askPhrase()
   if (syncing) return scheduleSync()
   syncing = true
   try {
@@ -2933,10 +2981,17 @@ async function syncNow() {
     const times = tokenTimes()
     const secrets = { v: JSON.stringify(Object.entries(mcpTokens()).map(([name, token]) => ({ name, token, t: times[name] || 1 }))), t: 0 }
     const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
-    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ chats: local, deleted, ...meta, plugins: { v: plugins, t: 0 }, secrets }) })
+    const key = await aesKey(localStorage.getItem(E2E))
+    const sealed = {}
+    for (const [id, c] of Object.entries(local)) sealed[id] = { updated: c.updated, e2e: await seal(key, JSON.stringify(c)) }
+    const hidden = { ...meta }
+    for (const name of ['memory', 'prompts']) hidden[name] = { ...meta[name], v: await seal(key, meta[name].v) }
+    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ chats: sealed, deleted, ...hidden, plugins: { v: plugins, t: 0 }, secrets }) })
     if (response.status === 409) return location.reload()
     if (!response.ok) throw new Error(response.status)
-    applyRemote(await response.json(), meta, plugins)
+    let remote
+    try { remote = await decryptSync(key, await response.json()) } catch { localStorage.removeItem(E2E); return askPhrase() }
+    applyRemote(remote, meta, plugins)
   } catch (error) {
     $('sync-state').textContent = 'Синхронизация: ошибка ' + error.message
   } finally { syncing = false }
@@ -3976,7 +4031,7 @@ const statLines = s => {
   const models = Object.entries(s.models).sort((a, b) => b[1].n - a[1].n)
   const top = Math.max(1, ...models.map(m => m[1].n))
   return [
-    help('Сегодня: ' + s.today + (s.limit == null ? ' (без лимита)' : ' из ' + s.limit) + ' · всего сообщений: ' + s.total + ' · чатов: ' + s.chats),
+    help('За 5 часов: ' + s.today + (s.limit == null ? ' (без лимита)' : ' из ' + s.limit) + (s.reset ? ' · сброс через ' + Math.floor(s.reset / 3600) + ' ч ' + Math.floor(s.reset % 3600 / 60) + ' мин' : '') + ' · всего сообщений: ' + s.total + ' · чатов: ' + s.chats),
     help('Потрачено токенов ≈ ' + num(s.tin + s.tout) + ' (запросы ' + num(s.tin) + ', ответы ' + num(s.tout) + ')'),
     ...models.map(([name, m]) => {
       const row = help(name + ' — ' + m.n + ' сообщ., ≈' + num(m.tokens) + ' ток.')
@@ -3994,17 +4049,27 @@ async function paintStats() {
     $('stats-box').replaceChildren(...statLines(s))
   } catch (e) { $('stats-box').replaceChildren(help(e.message)) }
 }
+let adminPass = ''
+function askAdmin(error) {
+  const input = el('input', { type: 'password', placeholder: 'Пароль админки' })
+  const enter = () => { adminPass = input.value; paintAdmin() }
+  input.onkeydown = e => { if (e.key === 'Enter') enter() }
+  $('admin-box').replaceChildren(help(error || ''), input, el('button', { type: 'button', className: 'ui-btn primary', textContent: 'Войти', onclick: enter }))
+}
 async function paintAdmin() {
   const box = $('admin-box')
+  if (!adminPass) return askAdmin()
   const save = async data => {
     try {
-      const r = await fetch('/account/admin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify(data) })
+      const r = await fetch('/account/admin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id, 'X-Admin-Password': adminPass }, body: JSON.stringify(data) })
       if (!r.ok) throw new Error((await r.json()).error)
       paintAdmin()
     } catch (e) { box.prepend(help(e.message)) }
   }
   try {
-    const { users } = await getJson('/account/admin')
+    const res = await fetch('/account/admin', { headers: { 'X-Admin-Password': adminPass } })
+    const { users, error } = await res.json()
+    if (!res.ok) { adminPass = ''; return askAdmin(error) }
     box.replaceChildren(...users.map(u => {
       const card = el('fieldset', { className: 'set-card' })
       card.append(el('legend', { textContent: u.name + (u.badge ? ' · ' + u.badge : '') + (u.blocked ? ' · заблокирован' : '') }))
@@ -4027,7 +4092,21 @@ async function paintAdmin() {
 }
 document.querySelector('[data-pane="stats"]').addEventListener('click', paintStats)
 $('admin-tab').addEventListener('click', paintAdmin)
-getJson('/account').then(info => { paintBadge(info.badge); $('admin-tab').hidden = !info.owner }).catch(() => {})
+function paintBlock(blocked) {
+  let box = $('block-box')
+  if (!blocked) return box?.remove()
+  if (box) return
+  box = el('div', { id: 'block-box' })
+  box.style.cssText = 'position:fixed;inset:0;z-index:1000;background:rgba(10,10,10,.96);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center'
+  const out = el('form', { method: 'post', action: '/logout' })
+  out.append(el('button', { className: 'ui-btn', textContent: 'Выйти из аккаунта' }))
+  box.append(el('h2', { textContent: '⛔ Доступ заблокирован' }), el('div', { textContent: 'Вы не можете отправлять сообщения: администратор заблокировал этот аккаунт.' }), out)
+  document.body.append(box)
+}
+const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); $('admin-tab').hidden = !info.owner }).catch(() => {})
+checkAccount()
+setInterval(checkAccount, 15000)
+if (!localStorage.getItem(E2E)) askPhrase()
 
 // крестики, чтобы не тыкать мимо окна
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
