@@ -231,6 +231,51 @@ def supports_thinking(model: str) -> bool:
     return model.lower().startswith(("gemini-2.5", "gemini-2-5", "gemini-3"))
 
 
+ULTRA_MARK = "[Режим Ultra]"
+ULTRA_PROMPT = ULTRA_MARK + """ Думай максимально глубоко, качество важнее скорости.
+Прежде чем отвечать:
+1. Разбери, чего на самом деле хочет пользователь, включая невысказанные требования. Короткую просьбу вроде «сделай красиво» разверни в конкретные критерии качества.
+2. Рассмотри возможные исходы и развилки: что может пойти не так, крайние случаи, последствия каждого решения. Сравни варианты и выбери лучший.
+3. Составь полный пошаговый план со всеми мелочами и проверь, что в нём ничего не пропущено.
+
+При работе с кодом дополнительно:
+- продумай каждую функцию: входные данные, результат, ошибки, пустые и граничные значения, гонки, безопасность, совместимость с остальным кодом;
+- мысленно выполни и отладь каждую функцию на обычных и крайних случаях, исправь найденное и проверь заново;
+- если есть инструменты для запуска кода, обязательно запусти и протестируй его;
+- выдавай полный рабочий код без заглушек, пропусков и «остальное без изменений».
+
+Перед ответом перечитай его и исправь слабые места. Не утверждай, что код запускался или проверен тестами, если ты этого не делал. Если чего-то проверить нельзя, скажи прямо. На простые реплики отвечай без лишней длины."""
+
+
+def add_system_directive(messages: list, mark: str, text: str) -> None:
+    """Дописывает указание к первому системному сообщению (или создаёт его), без повторов."""
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            content = msg.get("content")
+            if isinstance(content, list):
+                if not any(isinstance(p, dict) and mark in (p.get("text") or "") for p in content):
+                    content.append({"type": "text", "text": "\n\n" + text})
+            elif not content:
+                msg["content"] = text
+            elif mark not in content:
+                msg["content"] = content + "\n\n" + text
+            return
+    messages.insert(0, {"role": "system", "content": text})
+
+
+def compat_effort(effort):
+    """Ultra есть только в шлюзе: совместимый API Google знает максимум high."""
+    return "high" if effort == "ultra" else effort
+
+
+def ultra_thinking_config(model: str) -> dict:
+    name = model.lower()
+    if name.startswith(("gemini-2.5", "gemini-2-5")):
+        budget = 32768 if "pro" in name else 24576
+        return {"includeThoughts": True, "thinkingBudget": budget}
+    return {"includeThoughts": True, "thinkingLevel": "high"}
+
+
 def extract_error(text: str, status: int):
     try:
         payload = json.loads(text)
@@ -537,6 +582,8 @@ def convert_to_native(body: dict):
         thinking_cfg["thinkingBudget"] = 16384
     elif effort == "disabled":
         thinking_cfg["thinkingBudget"] = 0
+    elif effort == "ultra":
+        thinking_cfg = ultra_thinking_config(model)
 
     gen_cfg = {"thinkingConfig": thinking_cfg}
     for src, dst in (("temperature", "temperature"), ("top_p", "topP"), ("max_tokens", "maxOutputTokens")):
@@ -741,6 +788,8 @@ async def consume_compat(stream_id: str, body: dict, candidates):
             b["stream"] = True
             if not supports_thinking(candidate):
                 b.pop("reasoning_effort", None)
+            elif b.get("reasoning_effort"):
+                b["reasoning_effort"] = compat_effort(b["reasoning_effort"])
             candidate_not_found = False
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 for key in keys:
@@ -840,7 +889,7 @@ async def run_chat_worker(stream_id: str, body: dict, primary: str, candidates, 
 # ============ Request preprocessing ============
 def process_reasoning_and_sandbox(body):
     effort = body.pop("reasoning_effort", None)
-    if effort in ("low", "medium", "high", "minimal", "disabled"):
+    if effort in ("low", "medium", "high", "minimal", "disabled", "ultra"):
         body["reasoning_effort"] = effort
 
     messages = body.get("messages")
@@ -865,20 +914,10 @@ def process_reasoning_and_sandbox(body):
         )
     if directive_parts:
         directive = " ".join(directive_parts)
-        has_system = False
-        for msg in messages:
-            if isinstance(msg, dict) and msg.get("role") == "system":
-                content = msg.get("content")
-                if isinstance(content, str):
-                    if "Mandatory Execution Directive" not in content:
-                        msg["content"] = content + "\n\n" + directive
-                elif isinstance(content, list):
-                    if not any(isinstance(p, dict) and "Mandatory Execution Directive" in (p.get("text") or "") for p in content):
-                        content.append({"type": "text", "text": directive})
-                has_system = True
-                break
-        if not has_system:
-            messages.insert(0, {"role": "system", "content": directive})
+        add_system_directive(messages, "Mandatory Execution Directive", directive)
+
+    if body.get("reasoning_effort") == "ultra":
+        add_system_directive(messages, ULTRA_MARK, ULTRA_PROMPT)
 
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -1416,6 +1455,8 @@ async def chat_handler(request: Request):
         return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
 
     body.pop("prompt_cache_key", None)
+    if not stream and body.get("reasoning_effort"):
+        body["reasoning_effort"] = compat_effort(body["reasoning_effort"])
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
