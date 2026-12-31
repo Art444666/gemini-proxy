@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import os
@@ -75,6 +76,8 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(sync(friend, header=accounts.OWNER).status_code, 409)
         self.assertNotIn("invite", friend.get("/account").json())
         self.assertIn("invite", owner.get("/account").json())
+        uid = friend.get("/account").json()["id"]
+        asyncio.run(accounts.admin_update_user(uid, {"sandbox_enabled": False}))
         self.assertEqual(friend.post("/sandbox/run", json={"command": "id"}).status_code, 403)
         self.assertFalse(friend.get("/healthz").json()["sandbox"])
 

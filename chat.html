@@ -443,17 +443,18 @@ footer.composer{position:relative}
 /* окно настроек */
 #settings{position:fixed;inset:0;z-index:180;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;animation:fadeIn .15s both}
 #settings[hidden]{display:none}
-#sub-win{z-index:800;align-items:center;padding-top:0}
-#sub-win .palette{position:relative;width:min(860px,94vw);height:min(640px,90dvh);display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:32px 24px calc(28px + env(safe-area-inset-bottom));text-align:center;overflow:auto;border-radius:18px;background:radial-gradient(120% 80% at 50% 0,rgba(124,58,237,.45),transparent 70%),var(--bg-elev)}
+#sub-win,#msg-win{z-index:800;align-items:center;padding-top:0}
+#sub-win .palette,#msg-win .palette{position:relative;width:min(860px,94vw);height:min(640px,90dvh);display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:32px 24px calc(28px + env(safe-area-inset-bottom));text-align:center;overflow:auto;border-radius:18px;background:radial-gradient(120% 80% at 50% 0,rgba(124,58,237,.45),transparent 70%),var(--bg-elev)}
 #sub-win .star{font-size:64px;width:120px;height:120px;flex:none;display:grid;place-items:center;border-radius:50%;background:linear-gradient(135deg,#a855f7,#6366f1);color:#fff;box-shadow:0 0 60px rgba(168,85,247,.7)}
-#sub-win h2{margin:0;font-size:clamp(22px,5vw,32px)}
+#sub-win h2,#msg-win h2{margin:0;font-size:clamp(22px,5vw,32px)}
 #sub-win .plan{font-size:clamp(40px,11vw,68px);font-weight:800;background:linear-gradient(90deg,#c084fc,#818cf8,#f0abfc);-webkit-background-clip:text;background-clip:text;color:transparent}
-#sub-win p{margin:0;max-width:420px;line-height:1.55}
-#sub-win button{min-height:48px;min-width:220px;border:0;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;font:600 16px inherit;cursor:pointer}
+#sub-win p,#msg-win p{margin:0;max-width:420px;line-height:1.55}
+#msg-win p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px}
+#sub-win button,#msg-win button{min-height:48px;min-width:220px;border:0;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;font:600 16px inherit;cursor:pointer}
 #sub-win i{position:absolute;bottom:0;color:#d8b4fe;font-style:normal;opacity:0;pointer-events:none;animation:subSpark 3s ease-in infinite}
 @keyframes subSpark{20%{opacity:1}to{transform:translateY(-460px) rotate(180deg);opacity:0}}
 @media (prefers-reduced-motion:reduce){#sub-win i{display:none}}
-@media (max-width:700px){#sub-win{align-items:flex-end}}
+@media (max-width:700px){#sub-win,#msg-win{align-items:flex-end}}
 #admin-tab[hidden]{display:none!important}
 .set-win{display:flex;width:min(860px,94vw);height:min(640px,90dvh);background:var(--bg-elev);border:1px solid var(--border);border-radius:18px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.55);animation:popIn .18s}
 .set-nav{width:210px;flex-shrink:0;display:flex;flex-direction:column;gap:2px;padding:14px 10px;background:var(--bg-side);overflow:auto}
@@ -4067,14 +4068,23 @@ async function paintAdmin() {
     try {
       const r = await fetch('/account/admin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id, 'X-Admin-Password': adminPass }, body: JSON.stringify(data) })
       if (!r.ok) throw new Error((await r.json()).error)
-      paintAdmin()
+      await paintAdmin()
+      if ('message' in data) box.prepend(help('Сообщение отправлено'))
     } catch (e) { box.prepend(help(e.message)) }
+  }
+  const composer = (id, label) => {
+    const text = el('textarea', { rows: 3, maxLength: 2000, placeholder: 'Текст сообщения' })
+    text.style.cssText = 'width:100%;margin-top:8px'
+    const send = el('button', { type: 'button', className: 'ui-btn', textContent: label, onclick: () => { if (text.value.trim()) { send.disabled = true; save({ id, message: text.value }).finally(() => { send.disabled = false }) } } })
+    return [text, send]
   }
   try {
     const res = await fetch('/account/admin', { headers: { 'X-Admin-Password': adminPass } })
     const { users, error } = await res.json()
     if (!res.ok) { adminPass = ''; return askAdmin(error) }
-    box.replaceChildren(...users.map(u => {
+    const everyone = el('fieldset', { className: 'set-card' })
+    everyone.append(el('legend', { textContent: 'Сообщение всем' }), ...composer('all', 'Отправить всем'))
+    box.replaceChildren(everyone, ...users.map(u => {
       const card = el('fieldset', { className: 'set-card' })
       card.append(el('legend', { textContent: u.name + (u.badge ? ' · ' + u.badge : '') + (u.blocked ? ' · заблокирован' : '') }))
       if (!u.owner) {
@@ -4087,7 +4097,8 @@ async function paintAdmin() {
         const line = el('div', { className: 'line' })
         line.append(el('button', { type: 'button', className: 'ui-btn', textContent: 'Сбросить счётчик', onclick: () => save({ id: u.id, reset: true }) }),
           el('button', { type: 'button', className: 'ui-btn', textContent: u.blocked ? 'Разблокировать' : 'Заблокировать', onclick: () => save({ id: u.id, blocked: !u.blocked }) }))
-        card.append(plan, limit, line)
+        line.append(el('button', { type: 'button', className: 'ui-btn', textContent: u.sandbox ? 'Отключить песочницу' : 'Включить песочницу', onclick: () => save({ id: u.id, sandbox_enabled: !u.sandbox }) }))
+        card.append(plan, limit, line, ...composer(u.id, 'Отправить этому пользователю'))
       }
       card.append(...statLines(u))
       return card
@@ -4129,7 +4140,30 @@ function paintSub(info) {
   win.append(card)
   document.body.append(win)
 }
-const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); $('admin-tab').hidden = !info.owner }).catch(() => {})
+function paintMessage(info) {
+  const message = info.messages?.[0]
+  if (!message || $('msg-win') || $('sub-win')) return
+  const win = el('div', { id: 'msg-win', className: 'overlay' })
+  const card = el('div', { className: 'palette' })
+  card.setAttribute('role', 'dialog')
+  const ok = el('button', { type: 'button', textContent: 'Понятно', onclick: async () => {
+    ok.disabled = true
+    await fetch('/account/seen_message', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ id: message.id }) }).catch(() => {})
+    win.remove()
+    checkAccount()
+  } })
+  card.append(el('h2', { textContent: 'Сообщение от администратора' }), el('p', { textContent: message.text }), ok)
+  win.append(card)
+  document.body.append(win)
+}
+let sandboxAllowed
+async function paintSandbox(allowed) {
+  if (sandboxAllowed === allowed) return
+  const health = await getJson('/healthz')
+  $('sbox').hidden = !health.sandbox
+  sandboxAllowed = allowed
+}
+const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); paintMessage(info); paintSandbox(info.sandbox).catch(() => {}); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
 setInterval(checkAccount, 15000)
 

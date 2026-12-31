@@ -81,7 +81,8 @@ EMPTY = hashlib.sha256().hexdigest()
 
 
 class Store:
-    def __init__(self):
+    def __init__(self, path: str = "sandbox.zip"):
+        self.path = path
         self.ready = False  # пока архив не прочитан, не сохраняем: иначе затрём его пустой папкой
         self.digest = EMPTY
         self.lock = asyncio.Lock()
@@ -91,7 +92,7 @@ class Store:
         return httpx.AsyncClient(headers=headers, timeout=30)
 
     def url(self):
-        return f"{sync_store.API}/repos/{sync_store.REPO}/contents/sandbox.zip"
+        return f"{sync_store.API}/repos/{sync_store.REPO}/contents/{self.path}"
 
     async def restore(self, root: str):
         if self.ready or not sync_store.TOKEN:
@@ -146,3 +147,8 @@ class Store:
 
 
 store = Store()
+USER_STORES = {}
+
+
+def for_user(uid: str) -> Store:
+    return USER_STORES.setdefault(uid, Store(f"users/{uid}/sandbox.zip"))

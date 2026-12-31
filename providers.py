@@ -165,6 +165,8 @@ async def stream(st: dict, provider: dict, body: dict, model: str, append_sse, e
     except Exception as exc:
         emit_error(st, f"Stream error: {exc.__class__.__name__}")
     finally:
+        if st.get("managed"):  # поток закрывает тот, кто повторяет запрос
+            return
         if not st.get("saw_done"):
             append_sse(st, "data: [DONE]\n\n")
         st["done"] = True
