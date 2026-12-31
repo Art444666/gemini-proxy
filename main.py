@@ -21,6 +21,7 @@ import accounts
 import sync_store
 from narration import Narration
 import compact
+import effort as effort_levels
 from assistant import assistant_handler, tts_handler
 from telegram_user import login_handler as telegram_login_handler
 import providers
@@ -229,7 +230,7 @@ def gemini_model(model: str) -> str:
 
 
 def supports_thinking(model: str) -> bool:
-    return model.lower().startswith(("gemini-2.5", "gemini-2-5", "gemini-3"))
+    return bool(effort_levels.levels(model))
 
 
 ULTRA_MARK = "[Режим Ultra]"
@@ -264,17 +265,12 @@ def add_system_directive(messages: list, mark: str, text: str) -> None:
     messages.insert(0, {"role": "system", "content": text})
 
 
-def compat_effort(effort):
-    """Ultra есть только в шлюзе: совместимый API Google знает максимум high."""
-    return "high" if effort == "ultra" else effort
-
-
-def ultra_thinking_config(model: str) -> dict:
-    name = model.lower()
-    if name.startswith(("gemini-2.5", "gemini-2-5")):
-        budget = 32768 if "pro" in name else 24576
-        return {"includeThoughts": True, "thinkingBudget": budget}
-    return {"includeThoughts": True, "thinkingLevel": "high"}
+def set_compat_effort(body: dict, model: str, effort) -> None:
+    value = effort_levels.compat(model, effort)
+    if value:
+        body["reasoning_effort"] = value
+    else:
+        body.pop("reasoning_effort", None)
 
 
 def extract_error(text: str, status: int):
@@ -574,17 +570,7 @@ def convert_to_native(body: dict):
     if decls:
         gemini_tools = [{"functionDeclarations": decls}]
 
-    thinking_cfg = {"includeThoughts": True}
-    if effort == "low":
-        thinking_cfg["thinkingBudget"] = 1024
-    elif effort == "medium":
-        thinking_cfg["thinkingBudget"] = 4096
-    elif effort == "high":
-        thinking_cfg["thinkingBudget"] = 16384
-    elif effort == "disabled":
-        thinking_cfg["thinkingBudget"] = 0
-    elif effort == "ultra":
-        thinking_cfg = ultra_thinking_config(model)
+    thinking_cfg = effort_levels.thinking_config(model, effort)
 
     gen_cfg = {"thinkingConfig": thinking_cfg}
     for src, dst in (("temperature", "temperature"), ("top_p", "topP"), ("max_tokens", "maxOutputTokens")):
@@ -787,10 +773,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
             b = dict(body)
             b["model"] = candidate
             b["stream"] = True
-            if not supports_thinking(candidate):
-                b.pop("reasoning_effort", None)
-            elif b.get("reasoning_effort"):
-                b["reasoning_effort"] = compat_effort(b["reasoning_effort"])
+            set_compat_effort(b, candidate, body.get("reasoning_effort"))
             candidate_not_found = False
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 for key in keys:
@@ -890,7 +873,9 @@ async def run_chat_worker(stream_id: str, body: dict, primary: str, candidates, 
 # ============ Request preprocessing ============
 def process_reasoning_and_sandbox(body):
     effort = body.pop("reasoning_effort", None)
-    if effort in ("low", "medium", "high", "minimal", "disabled", "ultra"):
+    if effort == "none":
+        effort = "disabled"
+    if effort == "ultra" or effort in effort_levels.ORDER:
         body["reasoning_effort"] = effort
 
     messages = body.get("messages")
@@ -1492,8 +1477,7 @@ async def chat_handler(request: Request):
         return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
 
     body.pop("prompt_cache_key", None)
-    if not stream and body.get("reasoning_effort"):
-        body["reasoning_effort"] = compat_effort(body["reasoning_effort"])
+    requested_effort = body.get("reasoning_effort")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
@@ -1513,6 +1497,7 @@ async def chat_handler(request: Request):
         if not keys:
             return error_response("No Gemini API keys configured.", 503, "api_error", "no_keys")
         body["model"] = candidate
+        set_compat_effort(body, candidate, requested_effort)
         result = await json_chat(url, body, keys, session)
         status = getattr(result, "status_code", 200)
         if status != 404 and status not in RETRY_STATUS and status < 500:
@@ -1571,8 +1556,10 @@ async def models_handler(request: Request):
         if item["id"] in seen:
             continue
         seen.add(item["id"])
-        data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"]})
-    data += await providers.list_models()
+        data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"],
+                     "efforts": effort_levels.levels(item["id"])})
+    # сторонним API уровень не передаётся (providers.payload), поэтому список пуст
+    data += [{**item, "efforts": []} for item in await providers.list_models()]
     return JSONResponse(content={"object": "list", "data": data})
 
 

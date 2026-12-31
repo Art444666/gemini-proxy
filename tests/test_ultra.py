@@ -1,11 +1,12 @@
 import os, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import effort
 import main
 
 
-def run(effort, messages, model="gemini-3.5-flash"):
-    return main.process_reasoning_and_sandbox({"model": model, "reasoning_effort": effort, "messages": messages})
+def run(level, messages, model="gemini-3.5-flash"):
+    return main.process_reasoning_and_sandbox({"model": model, "reasoning_effort": level, "messages": messages})
 
 
 class UltraTest(unittest.TestCase):
@@ -35,9 +36,32 @@ class UltraTest(unittest.TestCase):
             self.assertEqual(config[key], value)
             self.assertIn(main.ULTRA_MARK, native["systemInstruction"]["parts"][0]["text"])
 
-    def test_google_never_gets_ultra(self):
-        self.assertEqual(main.compat_effort("ultra"), "high")
-        self.assertEqual(main.compat_effort("low"), "low")
+    def test_levels_per_model(self):
+        cases = {"gemini-2.5-pro": ["low", "medium", "high"],
+                 "gemini-2.5-flash": ["disabled", "low", "medium", "high"],
+                 "gemini-3.5-flash-lite": ["minimal", "low", "medium", "high"],
+                 "gemini-3-flash-preview": ["minimal", "low", "medium", "high"],
+                 "gemini-3.8-flash": ["low", "medium", "high"],
+                 "gemini-3.1-pro-preview": ["low", "medium", "high"],
+                 "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                 "gemini-2.0-flash": [], "gemma-3-27b-it": [], "test/gemini-3": []}
+        for model, expected in cases.items():
+            self.assertEqual(effort.levels(model), expected, model)
+
+    def test_unsupported_level_is_clamped(self):
+        self.assertEqual(effort.thinking_config("gemini-3.8-flash", "minimal")["thinkingLevel"], "low")
+        self.assertEqual(effort.thinking_config("gemini-3.5-flash", "xhigh")["thinkingLevel"], "high")
+        self.assertEqual(effort.thinking_config("gemini-4-neon", "ultra")["thinkingLevel"], "xhigh")
+        self.assertEqual(effort.thinking_config("gemini-2.5-flash", "disabled")["thinkingBudget"], 0)
+        self.assertEqual(effort.thinking_config("gemini-2.5-pro", "disabled")["thinkingBudget"], 1024)
+        self.assertEqual(effort.thinking_config("gemini-3.8-flash", None), {"includeThoughts": True})
+
+    def test_compat_values(self):
+        self.assertEqual(effort.compat("gemini-4-neon", "ultra"), "high")
+        self.assertEqual(effort.compat("gemini-4-neon", "xhigh"), "high")
+        self.assertEqual(effort.compat("gemini-2.5-flash", "disabled"), "none")
+        self.assertEqual(effort.compat("gemini-3.8-flash", "disabled"), "low")
+        self.assertIsNone(effort.compat("gemma-3-27b-it", "ultra"))
 
 
 if __name__ == "__main__":
