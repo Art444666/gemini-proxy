@@ -430,7 +430,9 @@ async def account_route(request, path):
             info = {"id": uid, "name": accounts.USERS[uid]["name"], "owner": uid == accounts.OWNER,
                     "badge": usage.badge(uid),
                     "blocked": bool(accounts.USERS[uid].get("blocked")),
-                    "notice": bool(accounts.USERS[uid].get("notice")), "limit": usage.limit_of(uid)}
+                    "notice": bool(accounts.USERS[uid].get("notice")),
+                    # ключ шифрования чатов этого аккаунта: выводится из секретов сервера, в базе его нет
+                    "key": base64.b64encode(hmac.new(SEAL_KEY, b"chats:" + uid.encode(), hashlib.sha256).digest()).decode(), "limit": usage.limit_of(uid)}
             if info["owner"]:
                 info["invite"] = invite_code()
                 info["users"] = [u["name"] for u in accounts.USERS.values()]

@@ -25,6 +25,6 @@ def test_limits_and_stats():
 def test_encrypted_replaces_plain():
     import sync_store
     old = {"chats": {"a": {"updated": 5, "title": "secret"}}, "memory": {"v": "plain", "t": 3}}
-    new = {"chats": {"a": {"updated": 5, "e2e": "e2e:x"}}, "memory": {"v": "e2e:y", "t": 3}}
+    new = {"chats": {"a": {"updated": 5, "e2e": "e2:x"}}, "memory": {"v": "e2:y", "t": 3}}
     result = sync_store.merge(old, new)
-    assert "title" not in result["chats"]["a"] and result["memory"]["v"] == "e2e:y"
+    assert "title" not in result["chats"]["a"] and result["memory"]["v"] == "e2:y"

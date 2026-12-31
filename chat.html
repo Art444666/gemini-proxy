@@ -2930,55 +2930,50 @@ function trackChanges(kept) {
 
 function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 2000) }
 
-// сквозное шифрование: ключ из секретной фразы, на сервер не уходит ни фраза, ни ключ
-const E2E = PREFIX + 'e2e_key'
+// шифрование чатов: ключ выдаёт сервер после входа, вводить ничего не нужно
+const E2E = PREFIX + 'chat_key'
+const OLD_E2E = PREFIX + 'e2e_key'  // ключ из прежней секретной фразы: только чтобы прочитать старое
+async function chatKey() {
+  if (!localStorage.getItem(E2E)) {
+    const info = await (await fetch('/account')).json()
+    if (info.id !== ACCOUNT.id || !info.key) throw new Error('нет ключа шифрования')
+    localStorage.setItem(E2E, info.key)
+  }
+  return aesKey(localStorage.getItem(E2E))
+}
 const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s) }
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0))
 const aesKey = raw => crypto.subtle.importKey('raw', unb64(raw), 'AES-GCM', false, ['encrypt', 'decrypt'])
 const seal = async (key, text) => {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)))
-  return 'e2e:' + b64(iv) + ':' + b64(data)
+  return 'e2:' + b64(iv) + ':' + b64(data)
 }
 const unseal = async (key, box) => {
   const [, iv, data] = box.split(':')
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(data)))
 }
-async function decryptSync(key, data) {
-  for (const [id, c] of Object.entries(data.chats || {})) if (c.e2e) data.chats[id] = { ...JSON.parse(await unseal(key, c.e2e)), updated: c.updated }
-  for (const name of ['memory', 'prompts']) if (data[name]?.v?.startsWith('e2e:')) data[name] = { ...data[name], v: await unseal(key, data[name].v) }
-  return data
-}
-function askPhrase() {
-  if ($('e2e-box')) return
-  const box = el('div', { id: 'e2e-box' })
-  box.style.cssText = 'position:fixed;inset:0;z-index:900;background:#111;color:#eee;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center'
-  const input = el('input', { type: 'password', placeholder: 'Секретная фраза, от 10 символов' })
-  input.style.cssText = 'width:min(320px,100%);padding:10px;border-radius:10px'
-  const msg = el('div')
-  const go = el('button', { type: 'button', className: 'ui-btn primary', textContent: 'Зашифровать мои чаты' })
-  go.onclick = async () => {
-    if (input.value.length < 10) return void (msg.textContent = 'Слишком коротко')
-    go.disabled = true
-    msg.textContent = 'Проверяю…'
-    try {
-      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(input.value), 'PBKDF2', false, ['deriveBits'])
-      const raw = b64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('gp-e2e:' + ACCOUNT.id), iterations: 600000 }, base, 256)))
-      const r = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: '{}' })
-      if (!r.ok) throw new Error('База недоступна')
-      const data = await r.json()
-      try { await decryptSync(await aesKey(raw), data) } catch { throw new Error('Неверная фраза') }
-      localStorage.setItem(E2E, raw)
-      box.remove()
-      scheduleSync()
-    } catch (e) { msg.textContent = e.message; go.disabled = false }
+async function decryptSync(key, data, meta) {
+  const old = localStorage.getItem(OLD_E2E)
+  const open = async box => {
+    try { return await unseal(key, box) } catch (error) {
+      if (!old) throw error
+      return unseal(await aesKey(old), box)
+    }
   }
-  box.append(el('h3', { textContent: 'Шифрование чатов' }), el('div', { textContent: 'Придумайте фразу (на другом устройстве введите ту же). Восстановить её нельзя: забудете — чаты из базы не открыть.' }), input, go, msg)
-  document.body.append(box)
+  // что не расшифровать (старая фраза с другого устройства), остаётся в базе нетронутым
+  for (const [id, c] of Object.entries(data.chats || {})) {
+    if (!c.e2e) continue
+    try { data.chats[id] = { ...JSON.parse(await open(c.e2e)), updated: c.updated } } catch { delete data.chats[id] }
+  }
+  for (const name of ['memory', 'prompts']) {
+    if (!/^e2e?:/.test(data[name]?.v)) continue
+    try { data[name] = { ...data[name], v: await open(data[name].v) } } catch { data[name] = meta[name] }
+  }
+  return data
 }
 
 async function syncNow() {
-  if (!localStorage.getItem(E2E)) return askPhrase()
   if (syncing) return scheduleSync()
   syncing = true
   try {
@@ -2992,7 +2987,7 @@ async function syncNow() {
     const times = tokenTimes()
     const secrets = { v: JSON.stringify(Object.entries(mcpTokens()).map(([name, token]) => ({ name, token, t: times[name] || 1 }))), t: 0 }
     const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
-    const key = await aesKey(localStorage.getItem(E2E))
+    const key = await chatKey()
     const sealed = {}
     for (const [id, c] of Object.entries(local)) sealed[id] = { updated: c.updated, e2e: await seal(key, JSON.stringify(c)) }
     const hidden = { ...meta }
@@ -3000,9 +2995,7 @@ async function syncNow() {
     const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ chats: sealed, deleted, ...hidden, plugins: { v: plugins, t: 0 }, secrets }) })
     if (response.status === 409) return location.reload()
     if (!response.ok) throw new Error(response.status)
-    let remote
-    try { remote = await decryptSync(key, await response.json()) } catch { localStorage.removeItem(E2E); return askPhrase() }
-    applyRemote(remote, meta, plugins)
+    applyRemote(await decryptSync(key, await response.json(), meta), meta, plugins)
   } catch (error) {
     $('sync-state').textContent = 'Синхронизация: ошибка ' + error.message
   } finally { syncing = false }
@@ -4139,7 +4132,6 @@ function paintSub(info) {
 const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
 setInterval(checkAccount, 15000)
-if (!localStorage.getItem(E2E)) askPhrase()
 
 // крестики, чтобы не тыкать мимо окна
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {

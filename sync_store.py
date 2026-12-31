@@ -68,14 +68,14 @@ def merge(old, new):
     chats = dict(old.get("chats", {}))
     for key, chat in (new.get("chats") or {}).items():
         if isinstance(chat, dict) and (key not in chats or number(chat.get("updated")) > number(chats[key].get("updated"))
-                                       or ("e2e" in chat and "e2e" not in chats[key]  # шифруем старое
+                                       or (str(chat.get("e2e")).startswith("e2:") and not str(chats[key].get("e2e")).startswith("e2:")  # шифруем старое
                                            and number(chat.get("updated")) >= number(chats[key].get("updated")))):
             chats[key] = chat
     chats = {k: c for k, c in chats.items() if k not in deleted or number(c.get("updated")) > deleted[k]}
     result = {"chats": chats, "deleted": deleted}
     for name in ("memory", "prompts", "ui"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
-        sealed = isinstance(b, dict) and str(b.get("v")).startswith("e2e:") and not str(a.get("v")).startswith("e2e:")
+        sealed = isinstance(b, dict) and str(b.get("v")).startswith("e2:") and not str(a.get("v")).startswith("e2:")
         newer = isinstance(b, dict) and (number(b.get("t")) > number(a.get("t")) or sealed and number(b.get("t")) >= number(a.get("t")))
         result[name] = b if newer else a
     for name in ("plugins", "secrets"):  # по одному элементу: у каждого своё время
