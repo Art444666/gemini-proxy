@@ -3229,7 +3229,7 @@ function pluginTools() {
 function skillsPrompt() {
   const skills = allSkills()
   if (!skills.length) return ''
-  return '\nДоступные навыки. Если задача подходит под описание, сначала вызови use_skill и следуй инструкции:\n' + skills.map(s => `- ${s.name}: ${s.description.slice(0, 500)}`).join('\n')
+  return '\nДоступные навыки. Если задача подходит под описание, сначала вызови use_skill и следуй инструкции:\n' + skills.map(s => `- ${s.name}: ${String(s.description || '').slice(0, 500)}`).join('\n')
 }
 
 async function pluginApi(path, options) {

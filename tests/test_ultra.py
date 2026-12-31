@@ -27,6 +27,26 @@ class UltraTest(unittest.TestCase):
         body = run("high", [{"role": "user", "content": "x"}])
         self.assertEqual(len(body["messages"]), 1)
 
+    def test_developer_prompt_reaches_gemini(self):
+        body = run("ultra", [{"role": "developer", "content": "моё"}, {"role": "user", "content": "x"}])
+        _, native = main.convert_to_native(body)
+        text = native["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("моё", text)
+        self.assertIn(main.ULTRA_MARK, text)
+
+    def test_directive_names_real_tools(self):
+        def directive(*names):
+            body = main.process_reasoning_and_sandbox({
+                "messages": [{"role": "user", "content": "x"}],
+                "tools": [{"type": "function", "function": {"name": n}} for n in names] + [{"function": None}]})
+            body = main.process_reasoning_and_sandbox(body)
+            return body["messages"][0]["content"]
+
+        self.assertIn("'python'", directive("python"))
+        self.assertNotIn("send_file", directive("python"))
+        self.assertIn("send_file", directive("run_bash", "send_file"))
+        self.assertEqual(directive("web_search").count("web_search"), 1)
+
     def test_thinking_config(self):
         for model, key, value in (("gemini-3.5-flash", "thinkingLevel", "high"),
                                   ("gemini-2.5-pro", "thinkingBudget", 32768),
