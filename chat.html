@@ -828,6 +828,8 @@ aside>.x-btn{display:none}
 
 </section>
 <section data-p="account" hidden>
+  <div class="setting-row"><label for="u-base">Базовая модель</label><select id="u-base" style="min-width:0;max-width:100%"></select></div>
+  <div class="setting-help" id="u-base-desc"></div>
   <div class="setting-row"><label for="acc-name">Имя</label><input id="acc-name" maxlength="24" autocomplete="username"><button type="button" class="ui-btn" id="acc-rename">Переименовать</button></div>
   <div class="setting-row"><input id="acc-old" type="password" placeholder="Старый пароль" autocomplete="current-password"><input id="acc-new" type="password" placeholder="Новый пароль, от 8 символов" autocomplete="new-password" maxlength="128"><button type="button" class="ui-btn" id="acc-pass">Сменить пароль</button></div>
   <div class="setting-help" id="acc-msg" role="status"></div>
@@ -930,19 +932,63 @@ const MODEL_DESC = {
 }
 // раздел «Основные»: от дешёвых к рабочим лошадкам и самым сильным. Показываются только модели, которые есть в списке
 const MAIN_MODELS = [
-  /gemini-3-5(?!\d)/, /gemini-3-1(?!\d)/,
-  /hydrogen/, /nemotron.*ultra/, /sonnet-5-5(?!\d)/, /sonnet-5-6(?!\d)/, /deepseek.*4-1-flash/,
-  /opus-5-5(?!\d)/, /opus-5-6(?!\d)/, /astra.*6-3(?!\d)/,
+  [/gemini-3-5-flash-lite/, 'Самая дешёвая из 3.5: быстрые простые ответы'],
+  [/gemini-3-5-flash(?!-lite)/, 'Быстрая и недорогая на каждый день'],
+  [/gemini-3-5(?!\d)/, 'Gemini 3.5'],
+  [/gemini-3-1-flash-lite/, 'Очень дешёвая: поиск, переводы, мелкие задачи'],
+  [/gemini-3-1-pro/, 'Pro-модель прошлого поколения для сложных задач'],
+  [/gemini-3-1(?!\d)/, 'Gemini 3.1'],
+  [/gemini(-4)?-hydrogen/, 'Рабочая лошадка Gemini 4'],
+  [/nemotron.*ultra/, 'Крупная открытая модель NVIDIA: рассуждения и агенты'],
+  [/claude-sonnet-5-5(?!\d)/, 'Код и повседневная работа'],
+  [/claude-sonnet-5-6(?!\d)/, 'Новее и надёжнее Sonnet 5.5: код и документы'],
+  [/deepseek.*4-1-flash/, 'Очень дешёвая и быстрая, хороша в коде'],
+  [/claude-opus-5-5(?!\d)/, 'Сильная модель для трудных задач'],
+  [/claude-opus-5-6(?!\d)/, 'Самый новый Opus: сложный код и анализ'],
+  [/gpt-6-3-astra|astra-6-3(?!\d)/, 'Топовая модель OpenAI: самая мощная и дорогая'],
 ]
+const DEFAULT_BASE = /nemotron.*ultra/
+const slug = id => id.split('/').pop().toLowerCase().replace(/[^a-z0-9]+/g, '-')
+const mainEntry = id => MAIN_MODELS.find(([re]) => re.test(slug(id)))
+const describe = id => mainEntry(id)?.[1] || MODEL_DESC[id] || ''
+// простые id идут раньше: без префикса агрегатора и без пометок вроде :free или даты
+const plainFirst = ids => [...ids].filter(id => !id.endsWith(':batch'))
+  .sort((a, b) => a.includes('/') - b.includes('/') || a.length - b.length)
 function mainModels(ids) {
-  const seen = new Set(), out = []
-  // прямые модели без префикса агрегатора идут первыми, одинаковые не повторяются
-  const sorted = [...ids].sort((a, b) => a.includes('/') - b.includes('/'))
-  for (const re of MAIN_MODELS) for (const id of sorted) {
-    const name = id.split('/').pop().toLowerCase().replace(/[^a-z0-9]+/g, '-')
-    if (re.test(name) && !seen.has(name)) { seen.add(name); out.push(id) }
+  const seen = new Set(), out = [], sorted = plainFirst(ids)
+  for (const [re] of MAIN_MODELS) for (const id of sorted) {
+    const name = slug(id).replace(/(-(free|tee|latest|\d{4}|550b-a55b))+$/, '')
+    if (re.test(slug(id)) && !seen.has(name)) { seen.add(name); out.push(id) }
   }
   return out
+}
+// базовая модель хранится в настройках вида, а они синхронизируются по аккаунтам
+let modelPicked = false, serverDefault = ''
+function baseModel() {
+  if (MODELS.includes(UI.baseModel)) return UI.baseModel
+  return plainFirst(MODELS).find(id => DEFAULT_BASE.test(slug(id))) || (MODELS.includes(serverDefault) ? serverDefault : MODELS[0])
+}
+function applyBase() {
+  if (!MODELS.length || modelPicked) return
+  CURRENT_MODEL = baseModel()
+  updatePickerTrigger()
+}
+function fillBaseSelect() {
+  const select = $('u-base'), main = mainModels(MODELS)
+  const group = (label, ids) => {
+    const box = el('optgroup', { label })
+    box.append(...ids.map(id => el('option', { value: id, textContent: id })))
+    return box
+  }
+  select.replaceChildren(...(main.length ? [group('Основные', main)] : []), group('Все модели', MODELS.filter(id => !main.includes(id))))
+  select.value = baseModel() || ''
+  $('u-base-desc').textContent = describe(select.value)
+  select.onchange = () => {
+    setUI('baseModel', select.value)
+    $('u-base-desc').textContent = describe(select.value)
+    modelPicked = false
+    applyBase()
+  }
 }
 const SLASH_COMMANDS = [
   { cmd: '/clear', desc: 'Очистить текущий чат' },
@@ -1223,6 +1269,8 @@ function open(c) {
   if (!c) {
     c = { id: uid(), title: 'Новый чат', messages: [], running: false, ctrl: null, live: null, unread: false }
     chats = [c, ...chats.filter(x => x.messages.length || x.running)]
+    modelPicked = false
+    applyBase()
   }
   chats = chats.filter(x => x === c || x.messages.length || x.running)
   c.unread = false
@@ -1794,9 +1842,9 @@ function renderPickerMenu(filter = '') {
     if (id === CURRENT_MODEL) opt.firstChild.append(ico('check'))
     const info = el('div', { className: 'info' })
     info.append(el('div', { className: 'name', textContent: id }))
-    if (MODEL_DESC[id]) info.append(el('div', { className: 'desc', textContent: MODEL_DESC[id] }))
+    if (describe(id)) info.append(el('div', { className: 'desc', textContent: describe(id) }))
     opt.append(info)
-    opt.onclick = () => { CURRENT_MODEL = id; store.set('model', id); updatePickerTrigger(); closePicker() }
+    opt.onclick = () => { CURRENT_MODEL = id; modelPicked = true; updatePickerTrigger(); closePicker() }
     return opt
   }
   const main = mainModels(filtered)
@@ -1836,8 +1884,9 @@ async function models() {
     const health = await (await fetch('/healthz')).json()
     $('sbox').hidden = !health.sandbox
     MODELS = ids.length ? ids : [health.default_model]
-    const saved = store.get('model')
-    CURRENT_MODEL = MODELS.includes(saved) ? saved : (MODELS.includes(health.default_model) ? health.default_model : MODELS[0])
+    serverDefault = health.default_model
+    if (!MODELS.includes(CURRENT_MODEL)) modelPicked = false
+    applyBase()
     updatePickerTrigger()
   } catch {
     MODELS = ['gemini-2.5-flash']; CURRENT_MODEL = MODELS[0]; updatePickerTrigger()
@@ -2273,7 +2322,7 @@ function handleSlash(text) {
   switch (cmd) {
     case 'compact': case 'компакт': compactChat(currentChat, arg); return true
     case 'clear': if (currentChat) { currentChat.messages = []; save(); render(); renderList() } return true
-    case 'model': if (arg) { const m = MODELS.find(x => x.toLowerCase().includes(arg.toLowerCase())); if (m) { CURRENT_MODEL = m; store.set('model', m); updatePickerTrigger() } } else openPicker(); return true
+    case 'model': if (arg) { const m = MODELS.find(x => x.toLowerCase().includes(arg.toLowerCase())); if (m) { CURRENT_MODEL = m; modelPicked = true; updatePickerTrigger() } } else openPicker(); return true
     case 'think': { const v = EFFORT_ARGS[(arg || '').toLowerCase()]; if (arg && v !== undefined) setReasoning(v) } return true
     case 'system': SETTINGS.system = arg; saveSettings(); return true
     case 'temp': { const v = parseFloat(arg); if (!isNaN(v) && v >= 0 && v <= 2) { SETTINGS.temperature = v; saveSettings() } return true }
@@ -2405,7 +2454,7 @@ function renderPalette(q) {
   q = (q || '').trim().toLowerCase()
   const items = []
   for (const c of SLASH_COMMANDS) items.push({ icon: 'slash', title: c.cmd, hint: c.desc, run: () => { closePalette(); $('text').value = c.cmd + ' '; $('text').focus(); $('text').dispatchEvent(new Event('input')) } })
-  for (const m of MODELS) items.push({ icon: 'brain', title: m, hint: MODEL_DESC[m] || 'модель', run: () => { closePalette(); CURRENT_MODEL = m; store.set('model', m); updatePickerTrigger() } })
+  for (const m of MODELS) items.push({ icon: 'brain', title: m, hint: describe(m) || 'модель', run: () => { closePalette(); CURRENT_MODEL = m; modelPicked = true; updatePickerTrigger() } })
   for (const c of chats) items.push({ icon: 'chat', title: c.title, hint: 'чат · ' + c.messages.length + ' сообщ.', run: () => { closePalette(); open(c) } })
   items.push({ icon: 'plus', title: 'Новый чат', hint: '', run: () => { closePalette(); open() } })
   items.push({ icon: 'refresh', title: 'Обновить модели', hint: '', run: () => { closePalette(); models() } })
@@ -2445,6 +2494,7 @@ function openSettings(pane = 'general') {
   $('ltm-on').checked = ltmOn()
   paintLtm()
   window.fillHelper?.()
+  fillBaseSelect()
   $('s-system').value = SETTINGS.system || ''
   $('s-temp').value = SETTINGS.temperature ?? 1
   $('s-temp-val').textContent = SETTINGS.temperature != null ? SETTINGS.temperature.toFixed(2) : 'default'
@@ -2913,7 +2963,7 @@ function applyRemote(data, meta, plugins) {
     meta.ui = data.ui
     if (data.ui.v && data.ui.v !== store.get('ui_prefs')) {
       store.set('ui_prefs', data.ui.v)
-      try { Object.assign(UI, JSON.parse(data.ui.v)); applyUI() } catch {}
+      try { Object.assign(UI, JSON.parse(data.ui.v)); applyUI(); applyBase() } catch {}
     }
   }
   delete meta.plugins
