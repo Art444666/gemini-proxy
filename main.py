@@ -1558,8 +1558,7 @@ async def models_handler(request: Request):
         seen.add(item["id"])
         data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"],
                      "efforts": effort_levels.levels(item["id"])})
-    # сторонним API уровень не передаётся (providers.payload), поэтому список пуст
-    data += [{**item, "efforts": []} for item in await providers.list_models()]
+    data += await providers.list_models()  # уровни сообщает сам агрегатор
     return JSONResponse(content={"object": "list", "data": data})
 
 

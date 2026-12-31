@@ -900,10 +900,10 @@ window.addEventListener('error', e => {
 })
 
 const DEFAULT_SYSTEM = 'Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. Если не уверен, скажи об этом.'
-const EFFORT_ORDER = ['disabled','minimal','low','medium','high','xhigh']
-const EFFORT_LABELS = { '': 'Авто', disabled: 'Выкл', minimal: 'Минимум', low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Максимум', ultra: 'Ultra' }
-const EFFORT_ARGS = { auto: '', off: 'disabled', none: 'disabled', min: 'minimal', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh', ultra: 'ultra',
-  'авто': '', 'выкл': 'disabled', 'минимум': 'minimal', 'низкий': 'low', 'средний': 'medium', 'высокий': 'high', 'максимум': 'xhigh', 'ультра': 'ultra' }
+const EFFORT_ORDER = ['disabled','minimal','low','medium','high','xhigh','max']
+const EFFORT_LABELS = { '': 'Авто', disabled: 'Выкл', minimal: 'Минимум', low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимум', ultra: 'Ultra' }
+const EFFORT_ARGS = { auto: '', off: 'disabled', none: 'disabled', min: 'minimal', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'ultra',
+  'авто': '', 'выкл': 'disabled', 'минимум': 'minimal', 'низкий': 'low', 'средний': 'medium', 'высокий': 'high', 'максимум': 'max', 'ультра': 'ultra' }
 let MODEL_EFFORTS = {}
 const MODEL_DESC = {
   'gemini-2.5-pro':'Максимальное качество, медленнее',

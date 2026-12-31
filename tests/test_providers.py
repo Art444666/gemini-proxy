@@ -25,7 +25,8 @@ def check():
             self.wfile.write(data.encode())
 
         def do_GET(self):
-            self.send(200, json.dumps({"data": [{"id": "vendor/model-a"}]}))
+            self.send(200, json.dumps({"data": [{"id": "vendor/model-a"}, {"id": "vendor/smart", "reasoning": {
+                "supported_efforts": ["max", "high", "low"], "mandatory": False}}]}))
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -58,6 +59,15 @@ def check():
         assert SEEN[-1]["model"] == "vendor/model-a" and "reasoning_effort" not in SEEN[-1]
         r = c.post("/v1/chat/completions", json={**req, "stream": True}, headers=auth)
         assert '"hi"' in r.text and r.text.count("[DONE]") == 1 and "ping" not in r.text, r.text
+        smart = {**req, "model": "test/vendor/smart"}
+        for asked, sent in (("ultra", "max"), ("medium", "high"), ("disabled", "none"), (None, None)):
+            c.post("/v1/chat/completions", json={**smart, "reasoning_effort": asked}, headers=auth)
+            assert SEEN[-1].get("reasoning_effort") == sent, (asked, SEEN[-1])
+        c.post("/v1/chat/completions", json={**smart, "reasoning_effort": "ultra"}, headers=auth)
+        assert "[Режим Ultra]" in SEEN[-1]["messages"][0]["content"]
+        listed = c.get("/v1/models", headers=auth).json()["data"]
+        got = next(m for m in listed if m["id"] == "test/vendor/smart")["efforts"]
+        assert got == ["disabled", "low", "high", "max"], got
     print("providers ok")
 
 
