@@ -1,4 +1,4 @@
-"""Помощник: почта, Telegram (бот и свой аккаунт), GitHub и озвучка Fish Audio. Доступы приходят из настроек сайта."""
+"""Помощник: почта, Telegram (бот и свой аккаунт), GitHub, Render и озвучка Fish Audio. Доступы приходят из настроек сайта."""
 import asyncio
 import base64
 import copy
@@ -177,8 +177,47 @@ async def github(client, tool, args, conf):
     return slim(data)
 
 
+# значения этих полей не должны попадать к модели
+SECRET_KEYS = re.compile(r"password|connectionstring|psqlcommand|clicommand|deployhook|token", re.I)
+
+
+def hide_secrets(value, hide_values: bool):
+    if isinstance(value, list):
+        return [hide_secrets(v, hide_values) for v in value]
+    if isinstance(value, dict):
+        return {k: "(скрыто)" if isinstance(v, str) and (SECRET_KEYS.search(k) or hide_values and k in ("value", "content"))
+                else hide_secrets(v, hide_values) for k, v in value.items()}
+    return value
+
+
+async def render(client, tool, args, conf):
+    path = str(args.get("path") or "")
+    if not path.startswith("/") or ".." in path or "%" in path or "#" in path:
+        raise ValueError("path должен начинаться с /, без .. % и #")
+    method = str(args.get("method") or "POST").upper() if tool == "render_change" else "GET"
+    if method not in ("GET", "POST", "PATCH", "PUT"):
+        raise ValueError("Удаление запрещено")
+    route = path.split("?")[0].rstrip("/").lower()
+    if method == "PUT" and route.endswith(("/env-vars", "/secret-files")):
+        raise ValueError("Это заменило бы весь список. Меняйте по одной: PUT .../env-vars/{KEY}")
+    response = await client.request(method, "https://api.render.com/v1" + path,
+                                    headers={"Authorization": "Bearer " + need(conf, "key", "API-ключ Render"),
+                                             "Accept": "application/json"},
+                                    json=args.get("body") if method != "GET" else None)
+    try:
+        data = response.json() if response.content else {"ok": True, "status": response.status_code}
+    except ValueError:
+        data = {"status": response.status_code}
+    if response.status_code >= 400:
+        message = data.get("message", "") if isinstance(data, dict) else ""
+        raise ValueError(f"Render {response.status_code}: {message}")
+    secret = any(part in route for part in ("/env-vars", "/env-groups", "/secret-files"))
+    return hide_secrets(data, secret)
+
+
 GROUPS = {"mail_list": mail, "mail_read": mail, "mail_send": mail, "telegram_messages": telegram,
-          "telegram_send": telegram, "github_get": github, "github_change": github, "github_save_file": github}
+          "telegram_send": telegram, "github_get": github, "github_change": github, "github_save_file": github,
+          "render_get": render, "render_change": render}
 
 
 def _trim_result(result, limit: int = LIMIT) -> str:

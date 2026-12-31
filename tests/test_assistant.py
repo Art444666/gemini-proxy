@@ -69,6 +69,14 @@ class AssistantTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("mail_send", {"to": "a@b.c"}, {"send_url": "https://evil.com", "send_key": "k"})
 
+    def test_render_hides_secrets_and_blocks_destructive_calls(self):
+        data = [{"envVar": {"key": "API_KEY", "value": "s3cret"}}]
+        self.assertNotIn("s3cret", json.dumps(assistant.hide_secrets(data, True)))
+        for args in ({"path": "/services/s/env-vars", "method": "PUT"}, {"path": "/services/s", "method": "DELETE"},
+                     {"path": "@evil.com"}):
+            with self.assertRaises(ValueError):
+                asyncio.run(assistant.run_tool("render_change", args, {"key": "k"}))
+
 
 if __name__ == "__main__":
     unittest.main()
