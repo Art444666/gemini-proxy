@@ -1267,12 +1267,19 @@ function render() {
   const isEmpty = !currentChat || (!currentChat.messages.length && !currentChat.live)
   document.querySelector('.app').classList.toggle('empty', isEmpty)
   if (isEmpty) { showEmptyTitle(log); return }
+  // файлы копятся за весь ответ и показываются в самом его конце
+  let pending = []
+  const flushFiles = () => { log.append(...pending); pending = [] }
   for (let i = 0; i < currentChat.messages.length; i++) {
     const m = currentChat.messages[i]
     try {
+      if (m.compact || m.role === 'user') flushFiles()
       let node
       if (m.compact) node = renderCompact(m, i)
-      else if (m.role === 'tool') node = output(m)
+      else if (m.role === 'tool') {
+        node = output(m)
+        if (m.files?.length) pending.push(fileCards(m))
+      }
       else if (m.role === 'assistant') node = renderAssistant(m, i)
       else if (m.content) node = renderUser(m, i)
       if (node) log.append(node)
@@ -1284,6 +1291,7 @@ function render() {
     }
   }
   if (currentChat.live) paintLive(currentChat)
+  flushFiles()
   const tail = currentChat.messages[currentChat.messages.length - 1]
   if (!currentChat.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
   if (!log.children.length) showEmptyTitle(log)
@@ -1344,13 +1352,8 @@ function output(m) {
     }
     det.append(ul)
   }
-  if (!m.files?.length) return det
-  // файлы видны сразу, а не внутри свёрнутой карточки инструмента
-  const cards = fileCards(m)
-  if (m.name === 'send_file') return cards
-  const both = document.createDocumentFragment()
-  both.append(det, cards)
-  return both
+  // успешный send_file — это только карточки файлов, их render() ставит в конец ответа
+  return m.name === 'send_file' && m.files?.length ? null : det
 }
 
 const FILE_KINDS = { md: 'Документ', txt: 'Текст', pdf: 'PDF', docx: 'Документ', csv: 'Таблица', xlsx: 'Таблица', json: 'Данные', html: 'Страница', css: 'Стили', js: 'Код', ts: 'Код', py: 'Код', java: 'Код', kt: 'Код', cpp: 'Код', c: 'Код', sh: 'Скрипт', bat: 'Скрипт', svg: 'Картинка', png: 'Картинка', jpg: 'Картинка', jpeg: 'Картинка', gif: 'Картинка', webp: 'Картинка', zip: 'Архив', mp3: 'Аудио', mp4: 'Видео' }
