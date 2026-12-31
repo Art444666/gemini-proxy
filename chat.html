@@ -1542,7 +1542,7 @@ const TOOLS = [{
   type: 'function',
   function: {
     name: 'run_bash',
-    description: 'Run a shell command via bash -c. Stateless: each call is a fresh subprocess, state does not persist. Timeout 30 seconds. Returns stdout+stderr and exit code. Files created in /tmp appear in response as downloadable.',
+    description: 'Run a shell command via bash -c. Stateless: each call is a fresh subprocess, state does not persist. Timeout 30 seconds. Returns stdout+stderr and exit code. Files you create are NOT shown or sent to the user; save them in /tmp/sandbox and call send_file to deliver one.',
     parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }
   }
 }]
@@ -1920,7 +1920,7 @@ async function ask(chat, sandbox, ctrl, streamId, from_) {
 
   const systemBase = (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '') + (window.voiceOn ? '\nСейчас голосовой разговор: отвечай коротко и разговорно, без разметки, списков и ссылок.' : '') + (store.get('memory') ? '\nЧто ты знаешь о пользователе:\n' + store.get('memory') : '')
   let system = systemBase + ' Сегодня ' + new Date().toISOString().slice(0, 10) + '.'
-  if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс. Если пишешь файл для пользователя, создай его в /tmp/sandbox, проверь тестами и в конце отправь вызовом send_file с path.'
+  if (sandbox) system += ' У тебя есть песочница для shell-команд: вызывай run_bash и проверяй результат. Каждый вызов — новый процесс. Если пишешь файл для пользователя, создай его в /tmp/sandbox, проверь тестами и в конце отправь вызовом send_file с path. Файлы из песочницы сами пользователю не уходят: он получит только то, что ты отправишь через send_file. Черновики, тесты и временные файлы не отправляй.'
   system += ' Когда пользователь просит файл или ты сделал готовый документ, программу или таблицу, отправь это вызовом send_file (' + (sandbox ? 'с path, если файл уже есть в песочнице, иначе ' : '') + 'с полным содержимым) и не повторяй его текст в ответе.'
   if (web) system += ' Для всего свежего вызывай web_search и давай ссылки.'
 
@@ -2063,7 +2063,7 @@ async function run(name, args, ctrl) {
   if (d.error) return { ok: false, content: 'Ошибка: ' + (d.error.message || JSON.stringify(d.error)) }
   if (!search) {
     const code = typeof d.code === 'number' ? d.code : (d.success ? 0 : 1)
-    return { ok: d.success === true || code === 0, content: `exit ${code}\n${d.output || '(нет вывода)'}`, files: d.files || [] }
+    return { ok: d.success === true || code === 0, content: `exit ${code}\n${d.output || '(нет вывода)'}` }
   }
   const sources = Array.isArray(d.sources) ? d.sources : []
   const links = sources.map(s => `- ${s.title}: ${s.url}`).join('\n')

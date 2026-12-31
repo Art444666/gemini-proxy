@@ -56,8 +56,6 @@ STREAM_TTL = int(os.getenv("STREAM_TTL", "") or 900)
 SANDBOX_TIMEOUT = int(os.getenv("SANDBOX_TIMEOUT", "") or 30)
 SANDBOX_MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "") or 100_000)
 SANDBOX_CWD = os.getenv("SANDBOX_CWD", "") or "/tmp/sandbox"
-SANDBOX_MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "") or 6)
-SANDBOX_SCAN_DIRS = [d for d in (os.getenv("SANDBOX_SCAN_DIRS", "") or SANDBOX_CWD).split(",") if d.strip()]
 
 MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "") or 48 * 1024 * 1024)
 MAX_INLINE_FILE_BYTES = int(os.getenv("MAX_INLINE_FILE_BYTES", "") or 16 * 1024 * 1024)
@@ -892,7 +890,8 @@ def process_reasoning_and_sandbox(body):
         directive_parts.append(
             "[Mandatory Execution Directive]: You have a sandbox tool named 'run_bash'. "
             "Always call it to execute and verify code before answering — never guess results of calculations. "
-            "Each call is a fresh subprocess; state does not persist."
+            "Each call is a fresh subprocess; state does not persist. "
+            "Files you create are NOT sent to the user automatically: to give the user a file, call send_file."
         )
     if has_search:
         directive_parts.append(
@@ -1028,24 +1027,6 @@ def _truncate_output(output: str) -> str:
     return output
 
 
-def _snapshot_dirs():
-    snap = {}
-    for d in SANDBOX_SCAN_DIRS:
-        try:
-            p = pathlib.Path(d)
-            if not p.is_dir():
-                continue
-            for f in p.rglob("*"):
-                try:
-                    if f.is_file():
-                        snap[str(f)] = f.stat().st_mtime
-                except Exception:
-                    pass
-        except Exception:
-            pass
-    return snap
-
-
 def _guess_mime(ext: str) -> str:
     ext = (ext or "").lower()
     return {
@@ -1055,50 +1036,6 @@ def _guess_mime(ext: str) -> str:
         ".pdf": "application/pdf", ".html": "text/html",
         ".mp3": "audio/mpeg", ".mp4": "video/mp4",
     }.get(ext, "application/octet-stream")
-
-
-def _collect_new_files(snap_before):
-    collected = []
-    total = 0
-    for d in SANDBOX_SCAN_DIRS:
-        try:
-            p = pathlib.Path(d)
-            if not p.is_dir():
-                continue
-            for f in p.rglob("*"):
-                try:
-                    if f.is_symlink() or not f.is_file():
-                        continue
-                    sp = str(f)
-                    mt = f.stat().st_mtime
-                    if sp in snap_before and mt <= snap_before[sp] + 0.05:
-                        continue
-                    size = f.stat().st_size
-                    if size == 0 or size > MAX_INLINE_FILE_BYTES:
-                        continue
-                    data = sandbox_store.read_file(sp, d, MAX_INLINE_FILE_BYTES)
-                    if data is None:
-                        continue
-                    fid = uuid.uuid4().hex
-                    store_file(fid, {
-                        "filename": f.name,
-                        "content": base64.b64encode(data).decode("ascii"),
-                        "is_binary": True,
-                        "mime": _guess_mime(f.suffix),
-                    })
-                    collected.append({
-                        "name": f.name, "size": size,
-                        "url": f"/files/download/{fid}",
-                        "mime": _guess_mime(f.suffix),
-                    })
-                    total += 1
-                    if total >= SANDBOX_MAX_FILES:
-                        return collected
-                except Exception:
-                    continue
-        except Exception:
-            continue
-    return collected
 
 
 def _run_process(argv, timeout: int):
@@ -1170,7 +1107,6 @@ async def sandbox_run(request: Request):
     os.makedirs(SANDBOX_CWD, exist_ok=True)
     await sandbox_store.store.restore(SANDBOX_CWD)
     loop = asyncio.get_event_loop()
-    snap = _snapshot_dirs()
     try:
         if command:
             success, output, exit_code = await asyncio.wait_for(
@@ -1185,12 +1121,10 @@ async def sandbox_run(request: Request):
     except asyncio.TimeoutError:
         success, output, exit_code = False, f"Timed out after {SANDBOX_TIMEOUT}s", 124
 
-    files = _collect_new_files(snap)
     await sandbox_store.store.save(SANDBOX_CWD)
     return JSONResponse({
         "success": success, "code": exit_code,
         "output": output or "Executed successfully with no output.",
-        "files": files,
     })
 
 
