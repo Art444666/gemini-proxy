@@ -3,6 +3,7 @@ import base64
 import ctypes
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -36,9 +37,13 @@ COOKIE = "session"
 IDLE = max(0, int(os.getenv("LOCK_MINUTES", "") or 0)) * 60
 DAYS = max(1, int(os.getenv("SESSION_DAYS", "") or 30))
 TTL = IDLE + 90 if IDLE else DAYS * 86400  # клиент продлевает сессию не чаще раза в минуту
-LIMIT, TOTAL_LIMIT, WINDOW = 10, 50, 900
+LIMIT, WINDOW = 10, 900
+# только для незнакомых устройств: потолок на случай подбора с множества адресов
+ACCOUNT_LIMIT, INVITE_LIMIT, TOTAL_LIMIT = 100, 200, 1000
+ON_RENDER = bool(os.getenv("RENDER"))
+DEVICE_AGE = 365 * 86400
 PUBLIC = {"/", "/health", "/healthz"}
-FAILS = {}  # id аккаунта или вид проверки -> время неудачных попыток
+FAILS = {}  # (кто, что проверяет) -> время неудачных попыток
 
 PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0e14">
@@ -261,30 +266,79 @@ def invite_code():
     return accounts.INVITE_ENV or sign("invite")[:12]
 
 
-def take_attempt(key):
+def client_ip(request) -> str:
+    """CF-Connecting-IP ставит Cloudflare перед Render и чужой не пропускает.
+    X-Forwarded-For не берём: его начало пишет сам клиент."""
+    peer = request.client.host if request.client else ""
+    if ON_RENDER or peer in ("127.0.0.1", "::1"):  # локальный прокси: туннель cloudflared
+        peer = request.headers.get("cf-connecting-ip", "").strip() or peer
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer or "?"
+    if address.version == 6 and address.ipv4_mapped is None:
+        return str(ipaddress.ip_network(f"{peer}/64", strict=False))  # у одного устройства вся /64
+    return str(address)
+
+
+def device_sign(uid: str, rand: str) -> str:
+    return sign(f"device.{uid}.{accounts.USERS[uid]['ver']}.{rand}")
+
+
+def known_device(request, uid):
+    """Метка устройства, с которого в этот аккаунт уже входили, или None."""
+    if uid not in accounts.USERS:
+        return None
+    rand, _, signature = request.cookies.get(f"device_{uid}", "").partition(".")
+    return rand if hmac.compare_digest(signature.encode(), device_sign(uid, rand).encode()) else None
+
+
+def trust_device(response, uid):
+    rand = secrets.token_hex(12)
+    response.set_cookie(f"device_{uid}", f"{rand}.{device_sign(uid, rand)}", max_age=DEVICE_AGE,
+                        httponly=True, secure=True, samesite="lax")
+    return response
+
+
+def take_attempt(key, shared=()) -> bool:
     """Попытка засчитывается до проверки, чтобы параллельные запросы не обошли лимит."""
     now = time.time()
     for name in list(FAILS):
         FAILS[name] = [t for t in FAILS[name] if now - t < WINDOW]
         if not FAILS[name]:
             del FAILS[name]
-    if len(FAILS.get(key, ())) >= LIMIT or sum(map(len, FAILS.values())) >= TOTAL_LIMIT:
+    limits = ((key, LIMIT), *shared)
+    if any(len(FAILS.get(name, ())) >= limit for name, limit in limits):
         return False
-    FAILS.setdefault(key, []).append(now)
+    for name, _ in limits:
+        FAILS.setdefault(name, []).append(now)
     return True
 
 
-TOO_MANY = ("Слишком много попыток. Подождите 15 минут", 429)
+def succeeded(key, shared=()):
+    FAILS.pop(key, None)
+    for name, _ in shared:  # верный пароль не расходует общий потолок
+        if FAILS.get(name):
+            FAILS[name].pop()
 
 
-async def password_error(uid, given):
+TOO_MANY = ("Слишком много попыток с этого устройства. Подождите 15 минут", 429)
+
+
+async def password_error(request, uid, given):
     """None, если пароль аккаунта верный; иначе (сообщение, статус)."""
-    key = uid or "?"
-    if not take_attempt(key):
+    account = uid or "?"
+    device = known_device(request, uid)
+    if device:  # своё устройство не зависит от чужих попыток
+        key, shared = ("device", device, account), ()
+    else:
+        key = ("ip", client_ip(request), account)
+        shared = ((("account", account), ACCOUNT_LIMIT), ("all", TOTAL_LIMIT))
+    if not take_attempt(key, shared):
         return TOO_MANY
     if not await asyncio.to_thread(accounts.matches, uid, accounts.USERS.get(uid), str(given), PASSWORD):
         return "Неверное имя или пароль", 401
-    FAILS.pop(key, None)
+    succeeded(key, shared)
     return None
 
 
@@ -321,12 +375,12 @@ async def passkey_route(request, path):
             user = accounts.USERS.get(uid)
             if not user or user["ver"] != version:
                 return JSONResponse({"error": "Пароль сменён: войдите паролем и добавьте отпечаток заново"}, 401)
-            return start_session(JSONResponse({"ok": True}), uid)
+            return trust_device(start_session(JSONResponse({"ok": True}), uid), uid)
         uid = await session_user(request)
         if not uid:
             return JSONResponse({"error": "Нужен вход"}, 401)
         if path == "/passkey/register/options":
-            error = await password_error(uid, data.get("password", ""))
+            error = await password_error(request, uid, data.get("password", ""))
             if error:
                 return JSONResponse({"error": error[0]}, error[1])
             return JSONResponse({"challenge": passkey.new_challenge("register:" + uid)})
@@ -359,12 +413,12 @@ async def account_route(request, path):
         if path == "/account/rename":
             return JSONResponse({"name": await accounts.rename(uid, str(data.get("name", "")))})
         if path == "/account/password":
-            error = await password_error(uid, data.get("old", ""))
+            error = await password_error(request, uid, data.get("old", ""))
             if error:  # не 401: сессия жива, неверен только старый пароль
                 return JSONResponse({"error": "Старый пароль неверен" if error[1] == 401 else error[0]},
                                     403 if error[1] == 401 else error[1])
             await accounts.set_password(uid, str(data.get("new", "")))
-            return start_session(JSONResponse({"ok": True}), uid)
+            return trust_device(start_session(JSONResponse({"ok": True}), uid), uid)
     except accounts.AccountError as exc:
         return JSONResponse({"error": exc.message}, exc.status)
     return JSONResponse({"error": "Не найдено"}, 404)
@@ -391,24 +445,25 @@ async def sign_in(request, register=False):
         form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
         name, password = form.get("name", ""), form.get("password", "")
         if register:
-            if not take_attempt("invite"):
+            key, shared = ("invite", client_ip(request)), (("invite-all", INVITE_LIMIT),)
+            if not take_attempt(key, shared):
                 return page(*TOO_MANY, mode)
             if not hmac.compare_digest(form.get("invite", "").strip().encode(), invite_code().encode()):
                 return page("Неверный код приглашения", 403, mode)
             await accounts.load()
             uid = await accounts.register(name, password)
-            FAILS.pop("invite", None)
+            succeeded(key, shared)
         else:
             await accounts.load()
             if not accounts.find(name):
                 await accounts.load(force=True)
             uid = accounts.find(name)
-            error = await password_error(uid, password)
+            error = await password_error(request, uid, password)
             if error:
                 return page(*error)
     except accounts.AccountError as exc:
         return page(exc.message, exc.status, mode)
-    return start_session(RedirectResponse("/chat", 303), uid)
+    return trust_device(start_session(RedirectResponse("/chat", 303), uid), uid)
 
 
 class AuthGate:
@@ -442,6 +497,8 @@ class AuthGate:
                 uid = await session_user(request)
                 response = (start_session(JSONResponse({"idle": IDLE, "account": uid}), uid) if uid
                             else JSONResponse({"error": "locked"}, 401))
+                if uid and not known_device(request, uid):  # вошли раньше: запоминаем устройство
+                    trust_device(response, uid)
             except accounts.AccountError as exc:
                 response = JSONResponse({"error": exc.message}, exc.status)
             return await response(scope, receive, send)
