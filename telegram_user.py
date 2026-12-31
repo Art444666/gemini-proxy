@@ -33,7 +33,7 @@ from sync_store import CIPHER
 READ = {"tg_chats", "tg_read", "tg_search", "tg_resolve"}
 WRITE = {"tg_send", "tg_edit", "tg_delete", "tg_join", "tg_leave", "tg_mark_read"}
 RATE = ((60, 5), (3600, 30))
-WRITES = []
+WRITES = {}  # чья сессия Telegram -> время действий
 _LOCKS: dict[str, asyncio.Lock] = {}
 TIMEOUT = 60
 CODE_TTL = 600
@@ -297,9 +297,9 @@ async def _qr_done(flow: dict):
 
 async def qr_init(body: dict) -> dict:
     api_id, api_hash = api_credentials(body)
-    for old in _QR.values():
-        old["task"].cancel()
-    _QR.clear()
+    owner = body.get("_account")
+    for key in [k for k, old in _QR.items() if old.get("account") == owner]:
+        _QR.pop(key)["task"].cancel()
     client = make_client("", api_id, api_hash, updates=True)
     try:
         await client.connect()
@@ -308,7 +308,7 @@ async def qr_init(body: dict) -> dict:
         await client.disconnect()
         raise
     flow = {"client": client, "api_id": api_id, "api_hash": api_hash, "url": qr.url,
-            "finished": asyncio.Event()}
+            "finished": asyncio.Event(), "account": owner}
     key = secrets.token_urlsafe(24)
     _QR[key] = flow
     flow["task"] = asyncio.create_task(_qr_worker(flow, qr))
@@ -318,7 +318,7 @@ async def qr_init(body: dict) -> dict:
 async def qr_poll(body: dict) -> dict:
     key = str(body.get("qr_pending") or "")
     flow = _QR.get(key)
-    if flow is None:
+    if flow is None or flow.get("account") != body.get("_account"):
         raise ValueError("QR-код устарел: обновите")
     password = str(body.get("password") or "")
     if flow.get("need_password") and password and not flow.get("done") and not flow.get("error"):
@@ -364,6 +364,7 @@ async def login_handler(request: Request):
         step = STEPS.get(body.get("step"))
         if step is None:
             raise ValueError("Неизвестный шаг входа")
+        body["_account"] = request.scope.get("account")  # значение из браузера не принимаем
         return JSONResponse(await guarded(step(body)))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
@@ -421,15 +422,15 @@ def check(tool: str, args: dict):
         message_text(args)
 
 
-def throttle(now: float = None):
+def throttle(now: float = None, who: str = ""):
     now = time.time() if now is None else now
-    WRITES[:] = [t for t in WRITES if now - t < max(w for w, _ in RATE)]
+    writes = WRITES[who] = [t for t in WRITES.get(who, []) if now - t < max(w for w, _ in RATE)]
     for window, limit in RATE:
-        recent = [t for t in WRITES if now - t < window]
+        recent = [t for t in writes if now - t < window]
         if len(recent) >= limit:
             wait = int(window - (now - recent[-limit])) + 1
             raise ValueError(f"Слишком много действий подряд. Подождите {wait} с (массовые рассылки запрещены)")
-    WRITES.append(now)
+    writes.append(now)
 
 
 def kind_of(entity) -> str:
@@ -604,7 +605,7 @@ async def run(tool: str, args: dict, conf: dict, confirmed: str = "") -> dict:
         check(tool, args)
     data = unpack(conf.get("box"))
     if tool in WRITE:
-        throttle()
+        throttle(who=hashlib.sha256(str(data["session"]).encode()).hexdigest()[:16])
 
     async def work():
         async with connected(data["session"], data["api_id"], data["api_hash"]) as client:

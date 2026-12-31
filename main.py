@@ -114,7 +114,7 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
                 b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY",
-                b"OWNER_PASSWORD", b"INVITE_CODE") + tuple(
+                b"OWNER_PASSWORD", b"INVITE_CODE", b"TG_API_ID", b"TG_API_HASH") + tuple(
                 f"AGG_{n.upper()}_{kind}".encode() for n in providers.PROVIDERS for kind in ("URL", "KEY"))
 SANDBOX_LEAK = False
 
@@ -399,25 +399,33 @@ def emit_gateway_retry(st, attempt, wait_s, message):
     append_sse(st, f"data: {json.dumps(obj, ensure_ascii=False)}\n\n")
 
 
-def stream_attach_response(stream_id: str, from_: int = 0):
+def stream_attach_response(stream_id: str, from_: int = 0, cancel_on_close: bool = False):
     st = STREAM_STORE.get(stream_id)
     if not st:
         return error_response("Stream not found or expired.", 404, "api_error", "stream_not_found")
 
     async def gen():
         idx = max(0, int(from_))
-        while True:
-            st["event"].clear()
-            chunks = st["chunks"]
-            while idx < len(chunks):
-                yield f"id: {idx}\n".encode() + chunks[idx]
-                idx += 1
-            if st["done"]:
-                break
-            try:
-                await asyncio.wait_for(st["event"].wait(), timeout=15)
-            except asyncio.TimeoutError:
-                yield b": ping\n\n"
+        try:
+            while True:
+                st["event"].clear()
+                chunks = st["chunks"]
+                while idx < len(chunks):
+                    yield f"id: {idx}\n".encode() + chunks[idx]
+                    idx += 1
+                if st["done"]:
+                    break
+                try:
+                    await asyncio.wait_for(st["event"].wait(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield b": ping\n\n"
+        finally:
+            # клиент без своего id вернуться не сможет: иначе повторы к Google идут впустую и жгут квоту
+            if cancel_on_close and not st["done"]:
+                st["cancelled"] = True
+                task = STREAM_TASKS.get(stream_id)
+                if task and not task.done():
+                    task.cancel()
 
     return StreamingResponse(gen(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform",
@@ -614,11 +622,24 @@ def convert_to_native(body: dict):
         if v is not None:
             gen_cfg[dst] = v
 
+    stop = body.get("stop")
+    if stop:
+        gen_cfg["stopSequences"] = ([stop] if isinstance(stop, str) else list(stop))[:5]
+    if body.get("max_completion_tokens") is not None:
+        gen_cfg.setdefault("maxOutputTokens", body["max_completion_tokens"])
+
     native = {"contents": _merge_contents(contents), "generationConfig": gen_cfg}
     if system_text.strip():
         native["systemInstruction"] = {"parts": [{"text": system_text.strip()}]}
     if gemini_tools:
         native["tools"] = gemini_tools
+        choice, calling = body.get("tool_choice"), None
+        if choice in ("none", "required"):
+            calling = {"mode": "NONE" if choice == "none" else "ANY"}
+        elif isinstance(choice, dict) and (choice.get("function") or {}).get("name"):
+            calling = {"mode": "ANY", "allowedFunctionNames": [choice["function"]["name"]]}
+        if calling:
+            native["toolConfig"] = {"functionCallingConfig": calling}
     return model, native
 
 
@@ -1003,16 +1024,18 @@ async def create_artifact_file(request: Request):
         filename = data.get("filename", "artifact.txt")
         content = data.get("content", "")
         file_id = uuid.uuid4().hex
-        store_file(file_id, {"filename": str(filename), "content": str(content), "is_binary": False})
+        store_file(file_id, {"filename": str(filename), "content": str(content), "is_binary": False,
+                             "account": request.scope.get("account")})
         return {"file_id": file_id, "filename": filename, "download_url": f"/files/download/{file_id}"}
     except Exception as exc:
         return error_response(f"Failed to create file: {str(exc)}", 400)
 
 
 @app.get("/files/download/{file_id}")
-async def download_artifact_file(file_id: str):
+async def download_artifact_file(request: Request, file_id: str):
     info = GENERATED_FILES_STORE.get(file_id)
-    if not info:
+    viewer = request.scope.get("account")
+    if not info or (viewer and info.get("account") not in (None, viewer)):
         return error_response("File not found or expired.", 404, "api_error", "file_not_found")
     if info.get("is_binary"):
         try:
@@ -1200,7 +1223,8 @@ async def sandbox_file(request: Request):
     mime = _guess_mime(os.path.splitext(name)[1])
     fid = uuid.uuid4().hex
     store_file(fid, {"filename": name, "content": base64.b64encode(data).decode("ascii"),
-                     "is_binary": True, "mime": mime})
+                     "is_binary": True, "mime": mime,
+                     "account": request.scope.get("account")})
     return JSONResponse({"name": name, "size": len(data), "url": f"/files/download/{fid}", "mime": mime})
 
 
@@ -1405,6 +1429,8 @@ async def json_chat(url: str, body: dict, keys, session: str = ""):
                 ):
                     last_status = resp.status_code
                     last_message = extract_error(resp.text, resp.status_code)
+                    if resp.status_code == 429 and key != keys[-1]:
+                        break
                     await asyncio.sleep(2.0 * (attempt + 1))
                     continue
                 if resp.status_code >= 400:
@@ -1430,6 +1456,9 @@ async def chat_handler(request: Request):
     quiet = body.pop("quiet_tools", None) is True
     model = str(body.get("model") or "")
     session = request.state.session
+    # веб-чат присылает свой id и переподключается; остальным поток после обрыва не нужен
+    given_id = request.headers.get("x-stream-id") or body.pop("stream_id", None)
+    body.pop("stream_id", None)  # Google на незнакомые поля отвечает 400
 
     external = providers.resolve(model)
     if external:
@@ -1437,13 +1466,13 @@ async def chat_handler(request: Request):
         if not stream:
             status, content, ctype = await providers.complete(provider, body, name, session)
             return Response(content=content, status_code=status, media_type=ctype)
-        stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
+        stream_id = stream_key(request, given_id or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
             st["session"] = session
             STREAM_TASKS[stream_id] = asyncio.create_task(
                 providers.stream(st, provider, body, name, append_sse, emit_error))
-        return stream_attach_response(stream_id, from_=0)
+        return stream_attach_response(stream_id, from_=0, cancel_on_close=not given_id)
 
     if not gemini_pool.keys:
         gemini_pool.refresh()
@@ -1456,13 +1485,13 @@ async def chat_handler(request: Request):
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
 
     if stream:
-        stream_id = stream_key(request, request.headers.get("x-stream-id") or body.get("stream_id") or uuid.uuid4().hex)
+        stream_id = stream_key(request, given_id or uuid.uuid4().hex)
         st, created = register_stream(stream_id)
         if created:
             st["session"] = session
             task = asyncio.create_task(run_chat_worker(stream_id, body, primary, candidates, quiet))
             STREAM_TASKS[stream_id] = task
-        return stream_attach_response(stream_id, from_=0)
+        return stream_attach_response(stream_id, from_=0, cancel_on_close=not given_id)
 
     url = f"{GEMINI_BASE}/chat/completions"
     first_failure = last_failure = None

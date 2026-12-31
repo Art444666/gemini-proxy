@@ -42,21 +42,25 @@ async def storage(method: str, sid: str, data: dict = None):
     url = f"{sync_store.API}/repos/{sync_store.REPO}/contents/shares/{sid}.json"
     headers = {"Authorization": f"Bearer {sync_store.TOKEN}", "Accept": "application/vnd.github+json"}
     async with httpx.AsyncClient(headers=headers, timeout=30) as client:
-        old = await client.get(url)
-        if old.status_code == 404:
-            if method != "PUT":
-                return None
-            info = {}
-        else:
-            old.raise_for_status()
-            info = old.json()
-        if method == "GET":
-            return json.loads(base64.b64decode(info["content"]))
-        body = {"message": "share", **({"sha": info["sha"]} if info else {})}
-        if method == "PUT":
-            body["content"] = base64.b64encode(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace")).decode()
-        (await client.request(method, url, json=body)).raise_for_status()
-        return data
+        for attempt in range(3):
+            old = await client.get(url)
+            if old.status_code == 404:
+                if method != "PUT":
+                    return None
+                info = {}
+            else:
+                old.raise_for_status()
+                info = old.json()
+            if method == "GET":
+                return json.loads(base64.b64decode(info["content"]))
+            body = {"message": "share", **({"sha": info["sha"]} if info else {})}
+            if method == "PUT":
+                body["content"] = base64.b64encode(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace")).decode()
+            response = await client.request(method, url, json=body)
+            if response.status_code == 409 and attempt < 2:  # в базу в это время писали другое
+                continue
+            response.raise_for_status()
+            return data
 
 
 def render(chat: dict) -> str:

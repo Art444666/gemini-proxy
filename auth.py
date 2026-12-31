@@ -484,6 +484,10 @@ class AuthGate:
                 failed = (page(exc.message, exc.status) if path in ("/chat", "/login", "/register")
                           else JSONResponse({"error": exc.message}, exc.status))
                 return await failed(scope, receive, send)
+        # чужой сайт не должен входить за пользователя в свой аккаунт или разлогинивать его
+        if (method == "POST" and path in ("/login", "/register", "/logout")
+                and request.headers.get("sec-fetch-site") == "cross-site"):
+            return await JSONResponse({"error": "Запрос с другого сайта отклонён"}, 403)(scope, receive, send)
         if path in ("/login", "/register") and method == "POST":
             return await (await sign_in(request, path == "/register"))(scope, receive, send)
         if path == "/register" and method == "GET":  # ссылка-приглашение: код в #, в логи не попадает
