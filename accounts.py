@@ -210,7 +210,8 @@ async def register(name: str, password: str = "", email: str = "", hashed: str =
     """Создаёт аккаунт и возвращает uid.
 
     С email — регистрация без приглашения: вызывать только после проверки кода из письма.
-    Такой аккаунт без привилегий: тариф free, песочница выключена (включает админ)."""
+    Такой аккаунт без привилегий: тариф free, песочница выключена (включает админ).
+    """
     if not hashed:
         check_password(password)
         hashed = await asyncio.to_thread(hash_password, password)
