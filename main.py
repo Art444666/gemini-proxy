@@ -413,7 +413,7 @@ def emit_usage(st, um):
         "usage": {
             "prompt_tokens_details": {"cached_tokens": um.get("cachedContentTokenCount", 0)},
             "prompt_tokens": um.get("promptTokenCount", 0),
-            "completion_tokens": um.get("candidatesTokenCount", 0),
+            "completion_tokens": um.get("candidatesTokenCount", 0) + um.get("thoughtsTokenCount", 0),
             "total_tokens": um.get("totalTokenCount", 0),
         }
     }
@@ -869,6 +869,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
             b = dict(body)
             b["model"] = candidate
             b["stream"] = True
+            b.setdefault("stream_options", {"include_usage": True})  # настоящий расход для лимита
             set_compat_effort(b, candidate, body.get("reasoning_effort"))
             candidate_not_found = False
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
@@ -1046,7 +1047,7 @@ def process_reasoning_and_sandbox(body):
     return body
 
 
-async def summarize_history(model: str, text: str, prompt: str = compact.PROMPT):
+async def summarize_history(model: str, text: str, prompt: str = compact.PROMPT, uid: str = None):
     """Пересказ старой части чата той же моделью. None, если не получилось."""
     if not gemini_pool.keys:
         gemini_pool.refresh()
@@ -1058,7 +1059,10 @@ async def summarize_history(model: str, text: str, prompt: str = compact.PROMPT)
                 resp = await client.post(f"{GEMINI_BASE}/chat/completions", json=payload,
                                          headers=upstream_headers(key))
                 if resp.status_code == 200:
-                    return (resp.json()["choices"][0]["message"].get("content") or "").strip() or None
+                    data = resp.json()
+                    spent = (data.get("usage") or {}).get("total_tokens") or (len(text) + len(prompt)) // 4
+                    await usage.charge(uid, spent)
+                    return (data["choices"][0]["message"].get("content") or "").strip() or None
                 print(f"[compact] пересказ не получен: HTTP {resp.status_code}")
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         print(f"[compact] пересказ не получен: {exc.__class__.__name__}")
@@ -1095,6 +1099,8 @@ async def create_artifact_file(request: Request):
         data = await request.json()
         filename = data.get("filename", "artifact.txt")
         content = data.get("content", "")
+        if len(str(content)) > MAX_INLINE_FILE_BYTES:
+            return error_response("Файл слишком большой", 413)
         file_id = uuid.uuid4().hex
         store_file(file_id, {"filename": str(filename), "content": str(content), "is_binary": False,
                              "account": request.scope.get("account")})
@@ -1150,7 +1156,8 @@ async def web_search(request: Request):
     except Exception as exc:
         return error_response(f"Поиск не удался: {exc.__class__.__name__}", 502, "api_error", "search_error")
     result = await websearch.compress(
-        result, query[:400], lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT))
+        result, query[:400], lambda text: summarize_history(
+            SEARCH_MODEL, text, websearch.PROMPT, request.scope.get("account")))
     if not result["answer"]:
         return error_response("Поисковики ничего не вернули.", 502, "api_error", "search_error")
     return JSONResponse(result)
@@ -1452,6 +1459,9 @@ async def multipart_body(request: Request):
 
 
 async def read_chat_body(request: Request):
+    length = request.headers.get("content-length", "")
+    if MAX_BODY_BYTES > 0 and length.isdecimal() and int(length) > MAX_BODY_BYTES:
+        return None, error_response("Payload too large", 413)  # не читаем в память
     try:
         raw = await request.body()
     except Exception as exc:
@@ -1487,7 +1497,8 @@ async def read_chat_body(request: Request):
         model = models_policy.FREE_DEFAULT if external else target  # пересказ идёт в Google
     else:
         model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
-    body = await compact.compact(body, lambda text: summarize_history(model, text))
+    body = await compact.compact(
+        body, lambda text: summarize_history(model, text, uid=request.scope.get("account")))
     body = process_reasoning_and_sandbox(body) or body
     return body, None
 
@@ -1547,25 +1558,31 @@ async def chat_handler(request: Request):
         return await run_chat(request, body, given_id, given_id)
     model = str(body.get("model") or "")
     sid = given_id
-    if sid and stream_key(request, sid) in STREAM_STORE:  # переподключение: уже посчитано
+    cleanup_streams()  # иначе просроченный поток запустился бы заново без учёта
+    # переподключение уже посчитано; без stream это был бы новый бесплатный запрос
+    if sid and body.get("stream") is True and stream_key(request, sid) in STREAM_STORE:
         return await run_chat(request, body, given_id, sid)
     sid = sid or uuid.uuid4().hex
-    refusal, turn = await usage.admit(uid, body)
+    refusal, ticket = await usage.admit(uid, body)
     if refusal:
-        return error_response(refusal, 429, "rate_limit_error", "daily_limit")
-    sent = {"messages": list(body.get("messages") or [])}
-    response = await run_chat(request, body, given_id, sid)
+        return error_response(refusal, 429, "rate_limit_error", "usage_limit")
+    sent = {"messages": list(body.get("messages") or []), "tools": body.get("tools")}
+    try:
+        response = await run_chat(request, body, given_id, sid)
+    except BaseException:
+        usage.finish(uid, model, sent, ticket, [], True)  # вернуть резерв
+        raise
     task = STREAM_TASKS.get(stream_key(request, sid))
     if body.get("stream") is True and task:
         chunks = STREAM_STORE[stream_key(request, sid)]["chunks"]
 
         def done(_):
             failed = any(b'"error"' in c for c in chunks) and not any(b'"delta"' in c for c in chunks)
-            usage.finish(uid, model, sent, turn, chunks, failed)
+            usage.finish(uid, model, sent, ticket, chunks, failed)
 
         task.add_done_callback(done)
     else:
-        usage.finish(uid, model, sent, turn, [getattr(response, "body", b"")],
+        usage.finish(uid, model, sent, ticket, [getattr(response, "body", b"")],
                      getattr(response, "status_code", 500) >= 400)
     return response
 
