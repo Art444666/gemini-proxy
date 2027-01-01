@@ -47,9 +47,12 @@ async def run(request: Request):
         try:
             code = await asyncio.wait_for(process.wait(), TIMEOUT)
         except asyncio.TimeoutError:
-            os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
             code = "timeout"
+        try:  # вместе с фоновыми дочерними процессами
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await process.wait()
         log.seek(max(0, log.seek(0, 2) - LIMIT))
         output = log.read().decode("utf-8", "replace")
     return {"code": code, "output": output}
