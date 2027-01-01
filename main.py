@@ -43,6 +43,7 @@ from plugins import catalog_handler, fetch_handler, mcp_handler
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_NATIVE_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -150,8 +151,10 @@ def _landlock():
 
 
 ISOLATE = _landlock()
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html"), "rb") as page_file:
-    CHAT_PAGE = page_file.read()  # читаем один раз: песочница не подменит страницу на диске
+# Read chat.html once at startup for security (sandbox can't modify it)
+CHAT_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat.html")
+with open(CHAT_HTML_PATH, "rb") as page_file:
+    CHAT_PAGE = page_file.read()
 
 
 def secrets_visible() -> bool:
@@ -191,6 +194,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="gemini-openai-gateway", lifespan=lifespan)
+
+# Mount static files for fast loading
+app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
+
 app.add_middleware(AuthGate)
 
 
@@ -326,7 +333,7 @@ ULTRA_PROMPT = ULTRA_MARK + """
 
 ## 6. Ответить
 - Отвечай на языке пользователя. Сначала готовый результат, затем только нужные пояснения: допущения, что проверено, риски.
-- Глубина обдумывания не равна длине ответа: не пересказывай ход рассуждений и не добавляй воду.
+- Глубина обдумывания не равна длине ответа: не пересказывай ход рассуждений и не добавляй воды.
 - Требования пользователя и других системных инструкций к формату, стилю и длине (краткий ответ, голосовой разговор) важнее этих правил оформления.
 - На приветствия и простые реплики отвечай просто."""
 
@@ -383,9 +390,8 @@ def cleanup_streams():
 
 def store_file(file_id: str, info: dict):
     GENERATED_FILES_STORE[file_id] = info
-    while len(GENERATED_FILES_STORE) > 1 and (
-            len(GENERATED_FILES_STORE) > 50
-            or sum(len(str(f["content"])) for f in GENERATED_FILES_STORE.values()) > 80 * 1024 * 1024):
+    # Limit total store size to prevent memory leaks
+    while len(GENERATED_FILES_STORE) > 50 or sum(len(str(f.get("content", ""))) for f in GENERATED_FILES_STORE.values()) > 80 * 1024 * 1024:
         GENERATED_FILES_STORE.pop(next(iter(GENERATED_FILES_STORE)))
 
 
@@ -1336,6 +1342,7 @@ def packed_page(page: bytes):
 
 @app.get("/chat")
 async def chat_page(request: Request):
+    """Serve optimized chat page with instant load."""
     uid = request.scope.get("account")
     page = CHAT_PAGE
     if uid:  # страница знает аккаунт сразу: от него зависит, какое локальное хранилище читать
