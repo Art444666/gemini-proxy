@@ -69,7 +69,7 @@ async def fetch(client, url: str) -> str:
                     break
             charset = response.charset_encoding
             if not charset:
-                meta = re.search(rb"charset=[\"']?([\w-]+)", bytes(body[:4000]))
+                meta = re.search(rb"charset=[\\\"']?([\\w-]+)", bytes(body[:4000]))
                 charset = meta[1].decode() if meta else "utf-8"
             try:
                 return bytes(body).decode(charset, "replace")
