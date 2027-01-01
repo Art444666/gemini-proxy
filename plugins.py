@@ -287,8 +287,7 @@ async def fetch_repo(url, path="", ref="", only=None, name=""):
     if not match or (ref and (not re.fullmatch(r"[\w./-]+", ref) or ".." in ref)):
         raise ValueError("Нужна ссылка на репозиторий GitHub")
     owner, repo = match.groups()
-    data = await download(f"https://codeload.github.com/{owner}/{repo}/zip/{ref or 'HEAD'}",
-                          {"User-Agent": "gemini-chat"})
+    data = await download(f"https://codeload.github.com/{owner}/{repo}/zip/{ref or 'HEAD'}", {"User-Agent": "gemini-chat"})
     short = posixpath.basename(path.rstrip("/"))
     result = parse(data, name or (short if short not in ("", ".") else repo), path, only)
     if name:
