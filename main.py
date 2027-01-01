@@ -29,6 +29,8 @@ import models_policy
 import providers
 import memory_store
 import sandbox_store
+import chat_store
+import agent
 import user_isolation
 import session_cache
 import share
@@ -170,8 +172,15 @@ async def lifespan(app: FastAPI):
         print("[sync] GITHUB_DB_TOKEN не задан: чаты не сохраняются после перезапуска")
     check = asyncio.create_task(websearch.selfcheck(
         lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT)))
+    chat_store.start_flusher()
+    agent.start_janitor()
     yield
     check.cancel()
+    agent.stop_janitor()
+    try:
+        await chat_store.flush_all()  # недописанные чаты не теряем при остановке сервера
+    except Exception as exc:
+        print("[chats] финальное сохранение:", exc.__class__.__name__, flush=True)
     await usage.flush()
 
 
@@ -1727,6 +1736,18 @@ app.add_api_route("/plugins/catalog", catalog_handler, methods=["POST"])
 app.add_api_route("/plugins/fetch", fetch_handler, methods=["POST"])
 app.add_api_route("/plugins/mcp", mcp_handler, methods=["POST"])
 app.add_api_route("/assistant", assistant_handler, methods=["POST"])
+app.add_api_route("/chats", chat_store.list_handler, methods=["GET"])
+app.add_api_route("/chats", chat_store.create_handler, methods=["POST"])
+app.add_api_route("/chats/import", chat_store.import_handler, methods=["POST"])
+app.add_api_route("/chats/export", chat_store.export_handler, methods=["GET"])
+app.add_api_route("/chats/{chat_id}", chat_store.chat_handler, methods=["GET", "PATCH", "DELETE"])
+app.add_api_route("/chats/{chat_id}/messages", chat_store.messages_handler, methods=["GET"])
+app.add_api_route("/chats/{chat_id}/mutate", chat_store.mutate_handler, methods=["POST"])
+app.add_api_route("/chats/{chat_id}/run", agent.run_handler, methods=["POST"])
+app.add_api_route("/chats/{chat_id}/stop", agent.stop_handler, methods=["POST"])
+app.add_api_route("/chats/{chat_id}/confirm", agent.confirm_handler, methods=["POST"])
+app.add_api_route("/chats/{chat_id}/events", agent.events_handler, methods=["GET"])
+app.add_api_route("/chats/{chat_id}/compact", agent.compact_handler, methods=["POST"])
 app.add_api_route("/memory", memory_store.memory_handler, methods=["POST"])
 app.add_api_route("/tts", tts_handler, methods=["POST"])
 app.add_api_route("/telegram/login", telegram_login_handler, methods=["POST"])
