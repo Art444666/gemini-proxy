@@ -1603,8 +1603,20 @@ function editMessage(idx) {
   if (!currentChat || currentChat.running) return
   const m = currentChat.messages[idx]
   if (!m || m.role !== 'user') return
-  $('text').value = typeof m.content === 'string' ? m.content : ''
+  if (Array.isArray(m.content)) {
+    // текст и вложения возвращаются в поле ввода
+    $('text').value = m.content.filter(p => p.type === 'text' && !p.label).map(p => p.text || '').join('\n')
+    currentAttachments = m.content.flatMap(p => {
+      if (p.type === 'file' && p.file?.file_data) {
+        const url = p.file.file_data
+        return [{ type: 'file', file: p.file, label: p.file.filename || 'файл', preview: url.startsWith('data:image/') ? url : null }]
+      }
+      return p.type === 'text' && p.label ? [{ type: 'text', label: p.label, text: p.text || '' }] : []
+    })
+    renderChips()
+  } else $('text').value = m.content || ''
   $('text').focus()
+  $('text').dispatchEvent(new Event('input'))
   currentChat.messages.splice(idx)
   save(); render()
 }
