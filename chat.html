@@ -712,6 +712,9 @@ aside>.x-btn{display:none}
 #limit-card .track{height:6px;border-radius:99px;background:var(--border);overflow:hidden}
 #limit-card .track i{display:block;height:100%;background:var(--accent)}
 #limit-card.full .track i{background:var(--error)}
+.msg-ghost{max-width:var(--w);margin:0 auto 20px;border-radius:12px;background:linear-gradient(90deg,transparent,var(--bg-elev),transparent);opacity:.5}
+.tool-group{max-width:var(--w);margin:0 auto}
+.tool-group .tool-card,.tool-group .file-cards{margin-bottom:10px}
 </style>
 </head>
 <body>
@@ -1060,26 +1063,30 @@ function serializeMessage(m) {
   return out
 }
 
-function save() {
-  const kept = chats.filter(c => c.messages.length).map(c => ({
-    id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage),
-  }))
-  trackChanges(kept)
-  const json = JSON.stringify(kept)
-  store.set('chats', json)
-  if (store.get('chats') !== json) alert('Память браузера переполнена: новые сообщения не сохраняются. Удали чаты с большими файлами.')
-  scheduleSync()
+const apiHeaders = extra => ({ 'X-Account': ACCOUNT.id, ...extra })
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    headers: apiHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(data.error?.message || (typeof data.error === 'string' ? data.error : '') || ('HTTP ' + r.status))
+  return data
 }
 
-function loadChats() {
+let saveTimer = 0
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => refreshList(), 400) }
+
+async function refreshList() {
+  const q = ($('chat-search').value || '').trim()
   try {
-    const parsed = JSON.parse(store.get('chats') || '[]') || []
-    return parsed.map(c => ({
-      id: c.id || uid(), title: c.title || 'Чат', pinned: !!c.pinned, folder: c.folder || '', updated: c.updated || 1,
-      messages: Array.isArray(c.messages) ? c.messages : [],
-      running: false, ctrl: null, live: null, unread: false,
-    }))
-  } catch { return [] }
+    const data = await api('GET', '/chats' + (q ? '?q=' + encodeURIComponent(q) : ''))
+    chats = data.chats.map(meta => Object.assign(chats.find(c => c.id === meta.id) || {}, meta))
+    if (currentChat) currentChat = chats.find(c => c.id === currentChat.id) || currentChat
+    renderList()
+    return data
+  } catch { return null }
 }
 
 function loadSettings() {
@@ -1229,46 +1236,39 @@ function paintRich(box, role, content) {
 
 function renderList() {
   const filter = ($('chat-search').value || '').trim().toLowerCase()
-  const visible = chats.filter(c => {
-    if (!filter) return true
-    if ((c.title || '').toLowerCase().includes(filter)) return true
-    return c.messages.some(m => typeof m.content === 'string' && m.content.toLowerCase().includes(filter))
-  })
-  $('list').replaceChildren(...visible.sort((a, b) => !!b.pinned - !!a.pinned).map(c => {
+  const visible = filter ? chats.filter(c => (c.title || '').toLowerCase().includes(filter) || (c.snippet || '').toLowerCase().includes(filter)) : chats
+  $('list').replaceChildren(...visible.map(c => {
     const row = el('div', { className: 'row' + (c === currentChat ? ' on' : '') })
     const item = el('button', { className: 'chat-item', onclick: () => open(c) })
     const status = el('span', { className: 'chat-status' + (c.running ? ' running' : c.unread ? ' unread' : '') })
     const titleWrap = el('div', { style: 'flex:1;min-width:0;overflow:hidden' })
     titleWrap.append(el('div', { className: 'chat-title', textContent: c.title }))
-    const last = c.messages[c.messages.length - 1]
-    if (last) {
-      const snippet = (typeof last.content === 'string' ? last.content : '').slice(0, 80).replace(/\s+/g, ' ')
-      if (snippet) titleWrap.append(el('div', { className: 'chat-snippet', textContent: snippet }))
-    }
+    if (c.snippet) titleWrap.append(el('div', { className: 'chat-snippet', textContent: c.snippet }))
     item.append(status, titleWrap)
     const del = el('button', {
       className: 'chat-delete', title: 'Удалить',
       onclick: async e => {
         e.stopPropagation()
         if (c.running) return
-        if (c.messages.length && await sheet('Удалить чат «' + c.title + '»?', ['Удалить']) !== 0) return
+        if (c.count && await sheet('Удалить чат «' + c.title + '»?', ['Удалить']) !== 0) return
+        try { await api('DELETE', '/chats/' + c.id) } catch (err) { alert(err.message); return }
         chats = chats.filter(x => x !== c)
-        save()
-        open(c === currentChat ? null : currentChat)
+        if (c === currentChat) open(chats[0] || null)
+        else renderList()
       }
     })
-    const pin = el('button', { className: 'chat-act' + (c.pinned ? ' on' : ''), title: c.pinned ? 'Открепить' : 'Закрепить', onclick: () => { c.pinned = !c.pinned; save(); renderList() } })
+    const pin = el('button', { className: 'chat-act' + (c.pinned ? ' on' : ''), title: c.pinned ? 'Открепить' : 'Закрепить', onclick: () => { c.pinned = !c.pinned; renderList(); api('PATCH', '/chats/' + c.id, { pinned: c.pinned }).catch(() => {}) } })
     const ren = el('button', { className: 'chat-act', title: 'Переименовать', onclick: () => {
       const input = el('input', { className: 'chat-rename', value: c.title })
       input.onkeydown = e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = c.title; input.blur() } }
-      input.onblur = () => { c.title = input.value.trim() || c.title; save(); renderList() }
+      input.onblur = () => { const title = input.value.trim() || c.title; c.title = title; renderList(); api('PATCH', '/chats/' + c.id, { title }).catch(() => {}) }
       item.replaceWith(input)
       input.select()
     }})
     const dir = el('button', { className: 'chat-act', title: 'В папку', onclick: () => {
       const input = el('input', { className: 'chat-rename', value: c.folder || '', placeholder: 'Папка (пусто — убрать)' })
       input.onkeydown = e => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = c.folder || ''; input.blur() } }
-      input.onblur = () => { c.folder = input.value.trim(); save(); renderList() }
+      input.onblur = () => { c.folder = input.value.trim(); renderList(); api('PATCH', '/chats/' + c.id, { folder: c.folder }).catch(() => {}) }
       item.replaceWith(input)
       input.focus()
     }})
@@ -1299,20 +1299,66 @@ function arrangeFolders() {
   $('list').replaceChildren(...out)
 }
 
-function open(c) {
+const PAGE_SIZE = 40
+let msgTotal = 0, winFrom = 0, loadingOlder = false
+const msgMap = new Map()
+let liveRun = null
+
+async function open(c) {
   if (!c) {
-    c = { id: uid(), title: 'Новый чат', messages: [], running: false, ctrl: null, live: null, unread: false }
-    chats = [c, ...chats.filter(x => x.messages.length || x.running)]
+    try { c = await api('POST', '/chats', { title: 'Новый чат' }) } catch (e) { alert(e.message); return }
+    chats = [c, ...chats]
     modelPicked = false
     applyBase()
   }
-  chats = chats.filter(x => x === c || x.messages.length || x.running)
-  c.unread = false
+  if (currentChat !== c && eventCtrl) { eventCtrl.abort(); eventCtrl = null }
   currentChat = c
+  if (c.unread) { c.unread = false; api('PATCH', '/chats/' + c.id, { unread: false }).catch(() => {}) }
   document.querySelector('aside').classList.remove('open')
   renderList()
+  await loadWindow(c)
   render()
   updateSendButton(c)
+  if (c.running) attachEvents(c)
+}
+
+async function loadWindow(chat) {
+  try {
+    const data = await api('GET', `/chats/${chat.id}/messages?limit=${PAGE_SIZE}`)
+    msgMap.clear()
+    msgTotal = data.total
+    winFrom = data.total - data.messages.length
+    for (const item of data.messages) msgMap.set(item.seq, item.m)
+    chat.count = msgTotal
+  } catch {
+    msgMap.clear(); msgTotal = 0; winFrom = 0
+  }
+}
+
+async function reloadCurrent() {
+  if (!currentChat) return
+  await loadWindow(currentChat)
+  render()
+}
+
+async function loadOlder() {
+  if (loadingOlder || !currentChat || winFrom <= 0) return
+  loadingOlder = true
+  const chat = currentChat, log = $('log')
+  const beforeHeight = log.scrollHeight, beforeTop = log.scrollTop
+  try {
+    const data = await api('GET', `/chats/${chat.id}/messages?end=${winFrom}&limit=${PAGE_SIZE}`)
+    if (currentChat !== chat) return
+    const frag = document.createDocumentFragment()
+    for (const item of data.messages) {
+      msgMap.set(item.seq, item.m)
+      const node = buildNode(item.seq)
+      if (node) frag.append(node)
+    }
+    winFrom = data.messages.length ? data.messages[0].seq : 0
+    log.prepend(frag)
+    log.scrollTop = beforeTop + (log.scrollHeight - beforeHeight)
+  } catch {} finally { loadingOlder = false }
 }
 
 function updateSendButton(chat) {
@@ -1361,41 +1407,83 @@ function addMessageActions(box, m, idx) {
   box.append(actions)
 }
 
+function buildNode(seq) {
+  const m = msgMap.get(seq)
+  if (!m) return null
+  let node = null
+  try {
+    if (m.compact) node = renderCompact(m, seq)
+    else if (m.role === 'tool') {
+      const card = output(m)
+      if (m.files?.length) {
+        node = el('div', { className: 'tool-group' })
+        if (card) node.append(card)
+        node.append(fileCards(m))
+      } else node = card
+    } else if (m.role === 'assistant') node = renderAssistant(m, seq)
+    else if (m.content) node = renderUser(m, seq)
+  } catch (err) {
+    console.warn('render error:', err, m)
+    node = el('div', { className: 'm error' })
+    node.textContent = 'Не удалось отобразить сообщение: ' + (err?.message || err)
+  }
+  if (node) node.dataset.seq = String(seq)
+  return node
+}
+
+function ghostFor(seq, height) {
+  const g = el('div', { className: 'msg-ghost' })
+  g.dataset.seq = String(seq)
+  g.style.height = Math.max(1, height) + 'px'
+  return g
+}
+
+// держим в DOM только то, что рядом с экраном: далёкие сообщения выгружаются в заглушку
+function refreshWindow() {
+  const log = $('log')
+  const lr = log.getBoundingClientRect()
+  if (!lr.height) return
+  const from = lr.top - 1400, to = lr.bottom + 1400
+  for (const node of [...log.children]) {
+    const seq = node.dataset?.seq
+    if (seq === undefined) continue
+    const r = node.getBoundingClientRect()
+    const inView = r.bottom > from && r.top < to
+    const ghost = node.classList.contains('msg-ghost')
+    if (inView && ghost) {
+      const fresh = buildNode(Number(seq))
+      if (fresh) { fresh.dataset.seq = seq; node.replaceWith(fresh) }
+    } else if (!inView && !ghost) {
+      node.replaceWith(ghostFor(seq, node.offsetHeight))
+    }
+  }
+  if (winFrom > 0 && log.scrollTop < 800) loadOlder()
+}
+
+let windowRaf = 0
+$('log').addEventListener('scroll', () => {
+  if (windowRaf) return
+  windowRaf = requestAnimationFrame(() => { windowRaf = 0; refreshWindow() })
+}, { passive: true })
+
 function render() {
   const log = $('log')
   log.replaceChildren()
-  const isEmpty = !currentChat || (!currentChat.messages.length && !currentChat.live)
-  document.querySelector('.app').classList.toggle('empty', isEmpty)
-  if (isEmpty) { showEmptyTitle(log); return }
-  // файлы копятся за весь ответ и показываются в самом его конце
-  let pending = []
-  const flushFiles = () => { log.append(...pending); pending = [] }
-  for (let i = 0; i < currentChat.messages.length; i++) {
-    const m = currentChat.messages[i]
-    try {
-      if (m.compact || m.role === 'user') flushFiles()
-      let node
-      if (m.compact) node = renderCompact(m, i)
-      else if (m.role === 'tool') {
-        node = output(m)
-        if (m.files?.length) pending.push(fileCards(m))
-      }
-      else if (m.role === 'assistant') node = renderAssistant(m, i)
-      else if (m.content) node = renderUser(m, i)
-      if (node) log.append(node)
-    } catch (err) {
-      console.warn('render error:', err, m)
-      const box = el('div', { className: 'm error' })
-      box.textContent = 'Не удалось отобразить сообщение: ' + (err?.message || err)
-      log.append(box)
-    }
+  const empty = !currentChat || (!msgTotal && !liveRun)
+  document.querySelector('.app').classList.toggle('empty', empty)
+  if (empty) { showEmptyTitle(log); return }
+  const frag = document.createDocumentFragment()
+  for (let seq = winFrom; seq < msgTotal; seq++) {
+    const node = buildNode(seq)
+    if (node) frag.append(node)
   }
-  if (currentChat.live) paintLive(currentChat)
-  flushFiles()
-  const tail = currentChat.messages[currentChat.messages.length - 1]
-  if (!currentChat.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
+  log.append(frag)
+  if (liveRun) paintLive()
+  const tail = msgMap.get(msgTotal - 1)
+  if (!currentChat?.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
   if (!log.children.length) showEmptyTitle(log)
   scrollBottom(true)
+  requestAnimationFrame(refreshWindow)
 }
 
 function renderUser(m, idx) {
@@ -1519,10 +1607,10 @@ function formatSize(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB'
 }
 
-function paintLive(chat) {
-  if (chat !== currentChat) return
-  const live = chat.live
-  if (!live) return
+function paintLive() {
+  const chat = currentChat
+  const live = liveRun
+  if (!chat || !live) return
   let box = document.getElementById('live-bubble')
   if (!box) {
     box = el('div', { id: 'live-bubble', className: 'm assistant live' })
@@ -1538,7 +1626,7 @@ function paintLive(chat) {
     const banner = el('div', { className: 'retry-banner' })
     const sp = el('span', { className: 'spinner' })
     const txt = el('span', { className: 'text', textContent: `${live.retry.error} — повтор через ${Math.ceil(live.retry.waitMs / 1000)} с (попытка ${live.retry.attempt})` })
-    const cancel = el('button', { textContent: 'Отменить', onclick: () => { if (currentChat.ctrl) currentChat.ctrl.abort() } })
+    const cancel = el('button', { textContent: 'Отменить', onclick: () => stopRun(chat) })
     banner.append(sp, txt, cancel)
     body.append(banner)
   }
