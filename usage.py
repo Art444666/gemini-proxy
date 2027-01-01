@@ -160,7 +160,13 @@ def finish(uid, model, body, ticket, chunks, failed=False):
         try:
             spent = data.get("usage") or spent
             for choice in data.get("choices") or []:
-                chars += len(json.dumps(choice.get("delta") or choice.get("message") or {}, ensure_ascii=False)) - 2
+                part = choice.get("delta") or choice.get("message") or {}
+                for key in ("content", "reasoning_content", "reasoning"):
+                    if isinstance(part.get(key), str):
+                        chars += len(part[key])
+                for call in part.get("tool_calls") or []:
+                    fn = call.get("function") or {}
+                    chars += len(fn.get("name") or "") + len(fn.get("arguments") or "")
         except (AttributeError, TypeError):
             pass
     spent = spent or {}
