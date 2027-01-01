@@ -73,7 +73,9 @@ no code changes. Pick any Latin name instead of `OPENROUTER`:
 | `AGG_OPENROUTER_KEY` | key, or several separated by commas |
 | `AGG_OPENROUTER_MODELS` | optional: comma-separated model ids to show (default: all) |
 
-Models appear in the chat as `openrouter/<model id>`. Every signed-in account can use them.
+Models appear in the chat as `openrouter/<model id>`. The owner can use all of them; other accounts only ids ending in `:free`.
+From Google, other accounts get only `GUEST_MODELS`
+(default `gemini-3.1-flash-lite,gemini-3.5-flash-lite`).
 
 ## Accounts
 

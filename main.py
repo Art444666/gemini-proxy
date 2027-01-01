@@ -23,6 +23,7 @@ import sync_store
 from narration import Narration
 import compact
 import effort as effort_levels
+import guest_models
 from assistant import assistant_handler, tts_handler
 from telegram_user import login_handler as telegram_login_handler
 import providers
@@ -1074,7 +1075,7 @@ async def health(request: Request):
     return {
         "status": "ok",
         "gemini_keys": len(gemini_pool.keys),
-        "default_model": GEMINI_DEFAULT_MODEL,
+        "default_model": GEMINI_DEFAULT_MODEL if guest_id(request) is None else guest_models.DEFAULT,
         "sandbox": sandbox_denied(request) is None,
         "local_sandbox": sandbox_denied(request) is None,
         "database": bool(sync_store.TOKEN),
@@ -1474,7 +1475,19 @@ async def read_chat_body(request: Request):
     request.state.session = session_cache.session_id(request.headers, body, request.scope.get("account"))
     body.pop("session_id", None)  # Google на незнакомые поля отвечает 400
     model = str(body.get("model") or "")
-    model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
+    if guest_id(request) is not None:
+        # проверка до сжатия истории: пересказ тоже тратит запросы к модели
+        body = guest_models.clean(body)
+        model = model or guest_models.DEFAULT
+        if not providers.resolve(model):
+            model = gemini_model(model)
+        if not guest_models.allowed(model):
+            return None, error_response(guest_models.DENIED, 403, "permission_error", "model_not_allowed")
+        body["model"] = model
+        if providers.resolve(model):
+            model = guest_models.DEFAULT  # пересказывает Google
+    else:
+        model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     body = await compact.compact(body, lambda text: summarize_history(model, text))
     body = process_reasoning_and_sandbox(body) or body
     return body, None
@@ -1591,6 +1604,8 @@ async def run_chat(request: Request, body: dict, given_id, sid):
     requested_effort = body.get("reasoning_effort")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
+    if guest_id(request) is not None:  # запасные модели тоже только из разрешённых
+        candidates = [m for m in candidates if guest_models.allowed(m)]
 
     if stream:
         stream_id = stream_key(request, sid or uuid.uuid4().hex)
@@ -1674,6 +1689,11 @@ async def models_handler(request: Request):
         data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"],
                      "efforts": effort_levels.levels(item["id"])})
     data += await providers.list_models()  # уровни сообщает сам агрегатор
+    if guest_id(request) is not None:
+        data = [m for m in data if guest_models.allowed(m["id"])]
+        listed = {m["id"] for m in data}
+        data += [{"id": m, "object": "model", "created": 0, "owned_by": "google",
+                  "efforts": effort_levels.levels(m)} for m in guest_models.MODELS if m not in listed]
     return JSONResponse(content={"object": "list", "data": data})
 
 
