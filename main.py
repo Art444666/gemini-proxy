@@ -962,6 +962,7 @@ async def run_with_retry(st, once):
         if not st.get("saw_done"):
             append_sse(st, "data: [DONE]\n\n")
         st["done"] = True
+        st["created"] = time.time()  # долгий ответ не удаляется сразу после завершения
         st["event"].set()
 
 
