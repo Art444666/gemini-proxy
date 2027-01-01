@@ -17,6 +17,8 @@ libc = ctypes.CDLL(None, use_errno=True)
 
 def abi() -> int:
     try:
+        # syscall 444 = landlock_create_ruleset
+        # passing NULL, 0, 1 gets the ABI version
         return libc.syscall(444, None, ctypes.c_size_t(0), 1)
     except (OSError, AttributeError):
         return -1
@@ -37,8 +39,9 @@ def _allow(ruleset: int, path: str, rights: int):
     try:
         if not os.path.isdir(path):
             rights &= FILE_ONLY
+        # struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; }
         rule = ctypes.create_string_buffer(struct.pack("=Qi", rights, fd))
-        if libc.syscall(445, ruleset, 1, rule, 0):
+        if libc.syscall(445, ruleset, 1, rule, 0):  # landlock_add_rule
             raise OSError(ctypes.get_errno(), "landlock_add_rule")
     finally:
         os.close(fd)
@@ -75,7 +78,7 @@ def isolate(root: str, guest: bool, default, timeout: int):
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FILE, MAX_FILE))
         resource.setrlimit(resource.RLIMIT_CPU, (timeout, timeout))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        if libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):
+        if libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
             raise OSError("landlock")
 
     try:
