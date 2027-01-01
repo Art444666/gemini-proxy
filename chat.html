@@ -99,7 +99,7 @@ main#log{flex:1;overflow:auto;padding:24px 16px 8px}
 .empty-title em{color:var(--accent);font-style:italic}
 .m{max-width:780px;margin:0 auto 20px;overflow-wrap:anywhere;position:relative}
 .user{background:var(--bg-elev);border-radius:16px;padding:10px 14px;white-space:pre-wrap;width:fit-content;max-width:85%;margin-left:auto;margin-right:max(0px,calc(50% - 390px))}
-.error{color:color-mix(in srgb,var(--error) 45%,var(--text));border:1px solid color-mix(in srgb,var(--error) 45%,var(--border));background:color-mix(in srgb,var(--error) 10%,var(--bg));border-radius:10px;padding:10px 14px;font-size:14px}
+.m.error{color:color-mix(in srgb,var(--error) 45%,var(--text));border:1px solid color-mix(in srgb,var(--error) 45%,var(--border));background:color-mix(in srgb,var(--error) 10%,var(--bg));border-radius:10px;padding:10px 14px;font-size:14px}
 
 .m-actions{position:absolute;top:-8px;right:0;display:flex;gap:2px;background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:2px;opacity:0;transition:opacity .15s;box-shadow:0 4px 12px rgba(0,0,0,.4);z-index:5}
 .m:hover .m-actions,.user:hover .m-actions{opacity:1}
@@ -313,7 +313,7 @@ footer.composer{padding:8px 16px max(14px,env(safe-area-inset-bottom));backgroun
   main#log{padding:16px 12px 4px}
   footer.composer{padding-left:8px;padding-right:8px}
   .user{margin-right:0;max-width:90%}
-  #model-menu,  .icon-btn{padding:6px 7px}
+  .icon-btn{padding:6px 7px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 
@@ -450,7 +450,7 @@ footer.composer{position:relative}
 #sub-win .plan{font-size:clamp(40px,11vw,68px);font-weight:800;background:linear-gradient(90deg,#c084fc,#818cf8,#f0abfc);-webkit-background-clip:text;background-clip:text;color:transparent}
 #sub-win p,#msg-win p{margin:0;max-width:420px;line-height:1.55}
 #msg-win p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px}
-#sub-win button,#msg-win button{min-height:48px;min-width:220px;border:0;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;font:600 16px inherit;cursor:pointer}
+#sub-win button,#msg-win button{min-height:48px;min-width:220px;border:0;border-radius:14px;background:linear-gradient(90deg,#7c3aed,#6366f1);color:#fff;font:600 16px var(--font-ui);cursor:pointer}
 #sub-win i{position:absolute;bottom:0;color:#d8b4fe;font-style:normal;opacity:0;pointer-events:none;animation:subSpark 3s ease-in infinite}
 @keyframes subSpark{20%{opacity:1}to{transform:translateY(-460px) rotate(180deg);opacity:0}}
 @media (prefers-reduced-motion:reduce){#sub-win i{display:none}}
@@ -697,6 +697,21 @@ header.topbar,body.glow header.topbar{min-height:56px;background:color-mix(in sr
 #ask .palette{position:relative;padding-top:48px}
 aside>.x-btn{display:none}
 @media(max-width:700px){aside{padding-top:48px}aside>.x-btn{display:grid}}
+/* крестики окон */
+.palette{position:relative}
+.x-btn,.palette>.x-btn:not(.grip){position:absolute;top:8px;right:8px;z-index:7;width:32px;height:32px;min-height:32px;padding:0;display:flex;align-items:center;justify-content:center;font-size:20px;line-height:1;background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;color:var(--text-mute)}
+#hub .palette,#plugins .palette,#model-menu,#export-menu,#ask .palette{padding-top:46px}
+#palette-input{padding-right:52px}
+aside>.x-btn{display:none}
+@media(max-width:700px){aside>.x-btn{display:flex}aside{padding-top:46px}}
+/* плашка лимита над полем ввода */
+#limit-card{max-width:var(--w);margin:0 auto 8px;padding:12px 16px;background:var(--bg-elev);border:1px solid var(--border-strong);border-radius:16px;box-shadow:0 8px 28px rgba(0,0,0,.25);font-size:13px}
+#limit-card .top{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+#limit-card time{font-family:ui-monospace,Consolas,monospace;color:var(--accent)}
+#limit-card p{margin:4px 0 8px;color:var(--text-mute)}
+#limit-card .track{height:6px;border-radius:99px;background:var(--border);overflow:hidden}
+#limit-card .track i{display:block;height:100%;background:var(--accent)}
+#limit-card.full .track i{background:var(--error)}
 </style>
 </head>
 <body>
@@ -1580,7 +1595,9 @@ function scrollBottom(force = false) {
 
 function deleteMessage(idx) {
   if (!currentChat || currentChat.running) return
-  currentChat.messages.splice(idx, 1)
+  // результаты инструментов без своего вызова ломают следующий запрос
+  const ids = new Set((currentChat.messages[idx]?.tool_calls || []).map(c => c.id))
+  currentChat.messages = currentChat.messages.filter((m, i) => i !== idx && !(m.role === 'tool' && ids.has(m.tool_call_id)))
   save(); render(); renderList()
 }
 
@@ -1588,8 +1605,20 @@ function editMessage(idx) {
   if (!currentChat || currentChat.running) return
   const m = currentChat.messages[idx]
   if (!m || m.role !== 'user') return
-  $('text').value = typeof m.content === 'string' ? m.content : ''
+  if (Array.isArray(m.content)) {
+    // текст и вложения возвращаются в поле ввода
+    $('text').value = m.content.filter(p => p.type === 'text' && !p.label).map(p => p.text || '').join('\n')
+    currentAttachments = m.content.flatMap(p => {
+      if (p.type === 'file' && p.file?.file_data) {
+        const url = p.file.file_data
+        return [{ type: 'file', file: p.file, label: p.file.filename || 'файл', preview: url.startsWith('data:image/') ? url : null }]
+      }
+      return p.type === 'text' && p.label ? [{ type: 'text', label: p.label, text: p.text || '' }] : []
+    })
+    renderChips()
+  } else $('text').value = m.content || ''
   $('text').focus()
+  $('text').dispatchEvent(new Event('input'))
   currentChat.messages.splice(idx)
   save(); render()
 }
@@ -1975,7 +2004,7 @@ function sleep(ms, signal) {
   })
 }
 function isRetryableError(err) {
-  if (!err) return false
+  if (!err || /Лимит на 5 часов|заблокирован администратором/.test(err)) return false  // повтор не поможет
   if (/\b(429|500|502|503|504)\b/.test(err)) return true
   if (/quota|rate.?limit|too many requests|RESOURCE_EXHAUSTED/i.test(err)) return true
   if (/network|fetch failed|timeout|ECONN|ENOTFOUND|failed to fetch|load failed/i.test(err)) return true
@@ -2270,6 +2299,7 @@ async function reply(chatRef) {
   } finally {
     chat.running = false; chat.ctrl = null; chat.live = null
     renderList(); updateSendButton(chat); save()
+    window.paintLimit?.()
     if (chat === currentChat) {
       render()
       if (!error) autoPreview(chat)
@@ -4063,7 +4093,7 @@ const statLines = s => {
   const models = Object.entries(s.models).sort((a, b) => b[1].n - a[1].n)
   const top = Math.max(1, ...models.map(m => m[1].n))
   return [
-    help('За 5 часов: ' + s.today + (s.limit == null ? ' (без лимита)' : ' из ' + s.limit) + (s.reset ? ' · сброс через ' + Math.floor(s.reset / 3600) + ' ч ' + Math.floor(s.reset % 3600 / 60) + ' мин' : '') + ' · всего сообщений: ' + s.total + ' · чатов: ' + s.chats),
+    help('За 5 часов: ' + num(s.used) + (s.limit == null ? ' токенов (без лимита)' : ' из ' + num(s.limit) + ' токенов') + ' · сообщений: ' + s.today + (s.reset ? ' · сброс через ' + Math.floor(s.reset / 3600) + ' ч ' + Math.floor(s.reset % 3600 / 60) + ' мин' : '') + ' · всего сообщений: ' + s.total + ' · чатов: ' + s.chats),
     help('Потрачено токенов ≈ ' + num(s.tin + s.tout) + ' (запросы ' + num(s.tin) + ', ответы ' + num(s.tout) + ')'),
     ...models.map(([name, m]) => {
       const row = help(name + ' — ' + m.n + ' сообщ., ≈' + num(m.tokens) + ' ток.')
@@ -4117,10 +4147,10 @@ async function paintAdmin() {
       if (u.email) card.append(help('Почта (подтверждена): ' + u.email))
       if (!u.owner) {
         const plan = el('select')
-        for (const [value, text] of [['free', 'обычный (30, дешёвые модели)'], ['pro', 'pro (150)'], ['max', 'max (500)'], ['ultra', 'ultra+ (2000)']]) plan.append(el('option', { value, textContent: text }))
+        for (const [value, text] of [['free', 'обычный (200 тыс. токенов, дешёвые модели)'], ['pro', 'pro (1 млн)'], ['max', 'max (3 млн)'], ['ultra', 'ultra+ (10 млн)']]) plan.append(el('option', { value, textContent: text }))
         plan.value = u.plan
         plan.onchange = () => save({ id: u.id, plan: plan.value })
-        const limit = el('input', { type: 'number', min: 0, placeholder: 'Свой лимит в день', value: u.custom ?? '' })
+        const limit = el('input', { type: 'number', min: 0, placeholder: 'Свой лимит, токенов на 5 часов', value: u.custom ?? '' })
         limit.onchange = () => save({ id: u.id, limit: limit.value })
         const line = el('div', { className: 'line' })
         line.append(el('button', { type: 'button', className: 'ui-btn', textContent: 'Сбросить счётчик', onclick: () => save({ id: u.id, reset: true }) }),
@@ -4146,7 +4176,7 @@ function paintBlock(blocked) {
   box.append(el('h2', { textContent: '⛔ Доступ заблокирован' }), el('div', { textContent: 'Вы не можете отправлять сообщения: администратор заблокировал этот аккаунт.' }), out)
   document.body.append(box)
 }
-const PLAN_TEXT = { pro: 'Больше сообщений для ежедневной работы.', max: 'Для тех, кто общается с ИИ много и подолгу.', 'ultra+': 'Самый высокий уровень: максимум сообщений.' }
+const PLAN_TEXT = { pro: 'Больший лимит для ежедневной работы.', max: 'Для тех, кто общается с ИИ много и подолгу.', 'ultra+': 'Самый высокий уровень.' }
 function paintSub(info) {
   if (!info.notice || !info.badge || $('sub-win')) return
   const win = el('div', { id: 'sub-win', className: 'overlay' })
@@ -4159,7 +4189,7 @@ function paintSub(info) {
   card.append(el('div', { className: 'star', textContent: '✦' }), el('h2', { textContent: 'Ваша подписка оплачена' }),
     el('div', { className: 'plan', textContent: info.badge }),
     el('p', { textContent: 'Поздравляем! 🎉 ' + (PLAN_TEXT[info.badge] || '') }),
-    el('p', { textContent: info.limit + ' сообщений каждые 5 часов. Статус виден рядом с вашим именем.' }), ok)
+    el('p', { textContent: num(info.limit ?? 0) + ' токенов каждые 5 часов. Статус виден рядом с вашим именем.' }), ok)
   for (let n = 0; n < 18; n++) {
     const spark = el('i', { textContent: n % 3 ? '✦' : '●' })
     spark.style.cssText = 'left:' + (4 + n * 37 % 92) + '%;animation-delay:' + (n * 0.37 % 3) + 's;font-size:' + (8 + n % 4 * 4) + 'px'
@@ -4194,6 +4224,37 @@ async function paintSandbox(allowed) {
 const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); paintMessage(info); paintSandbox(info.sandbox).catch(() => {}); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
 setInterval(checkAccount, 15000)
+
+// плашка лимита с таймером
+let limitEnd = 0
+const clock = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return [s / 3600, s % 3600 / 60, s % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':') }
+window.paintLimit = async () => {
+  let s
+  try { s = await getJson('/account/stats') } catch { return }
+  let card = $('limit-card')
+  const share = s.limit ? s.used / s.limit : 0
+  if (s.limit == null || !s.reset || (!s.exhausted && share < .8)) return card?.remove()
+  if (!card) {
+    card = el('div', { id: 'limit-card' })
+    card.setAttribute('role', 'status')
+    document.querySelector('footer.composer').prepend(card)
+  }
+  limitEnd = Date.now() + s.reset * 1000
+  card.classList.toggle('full', s.exhausted)
+  const top = el('div', { className: 'top' }), track = el('div', { className: 'track' }), bar = el('i')
+  top.append(el('b', { textContent: s.exhausted ? 'Лимит на 5 часов исчерпан' : 'Лимит на 5 часов почти израсходован' }), el('time', { textContent: clock(s.reset * 1000) }))
+  bar.style.width = Math.min(100, share * 100) + '%'
+  track.append(bar)
+  card.replaceChildren(top, el('p', { textContent: 'Израсходовано ' + num(s.used) + ' из ' + num(s.limit) + ' токенов. Считается вся работа ИИ: контекст чата, инструменты, размышления и ответы. ' + (s.exhausted ? 'Отправка откроется, когда таймер дойдёт до нуля.' : 'Новый чат расходует меньше.') }), track)
+}
+setInterval(() => {
+  const time = document.querySelector('#limit-card time')
+  if (!time) return
+  time.textContent = clock(limitEnd - Date.now())
+  if (Date.now() >= limitEnd) { $('limit-card').remove(); paintLimit() }
+}, 1000)
+paintLimit()
+setInterval(paintLimit, 15000)
 
 // крестики, чтобы не тыкать мимо окна
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
