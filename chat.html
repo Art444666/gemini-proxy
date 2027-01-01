@@ -94,7 +94,10 @@ header.topbar{display:flex;gap:8px;align-items:center;padding:10px 14px;border-b
 @keyframes spin{to{transform:rotate(360deg)}}
 
 main#log{flex:1;overflow:auto;padding:24px 16px 8px}
-.empty #log{display:flex;align-items:center;justify-content:center}
+.empty #log{display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:10px}
+/* пошёл ответ — центрирование пустого экрана выключено: крутилка в общем потоке */
+.app:has(#live-bubble) main#log,
+.app:has(.tool-running) main#log{display:block}
 .empty-title{font-family:var(--font-title);font-size:32px;font-weight:400;text-align:center;color:var(--text);letter-spacing:-.02em}
 .empty-title em{color:var(--accent);font-style:italic}
 .m{max-width:780px;margin:0 auto 20px;overflow-wrap:anywhere;position:relative}
@@ -371,7 +374,7 @@ button:active{transform:scale(.92)}
 details[open]>:not(summary){animation:rise .22s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes sheetUp{from{transform:translateY(100%)}}
-.empty #log{flex-direction:column;justify-content:safe center;gap:10px}
+/* центрирование пустого экрана живёт в базовых стилях выше */
 .grip,#veil{display:none}
 @media(max-width:700px){
   #veil{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);cursor:pointer;animation:fadeIn .2s}
@@ -492,6 +495,7 @@ footer.composer{position:relative}
 /* компьютер: всё по центру, боковое меню списком */
 @media(min-width:701px){
   header.topbar{justify-content:center;border-bottom-color:transparent}
+  .app.empty main#log:has(> :not(.hero)):not(:has(.hero)){display:block}
   .app.empty main#log{flex:0 1 auto;margin-top:auto;padding-bottom:18px}
   .app.empty footer.composer{background:transparent;margin-bottom:auto}
   #side-tools{grid-template-columns:1fr;gap:1px}
@@ -1661,6 +1665,9 @@ function paintLive() {
   if (!box) {
     box = el('div', { id: 'live-bubble', className: 'm assistant live' })
     $('log').append(box)
+    // пошёл ответ — гасим «пустой» экран, чтобы крутилка не висела в центре
+    document.querySelector('.app')?.classList.remove('empty')
+    $('log').querySelector('.hero')?.remove()
   }
   box.classList.toggle('wait', !live.content && !live.reasoning && !live.calls?.length && !live.retry)
   box.innerHTML = ''
