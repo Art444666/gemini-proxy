@@ -598,3 +598,22 @@ async def mutate_handler(request: Request):
         return JSONResponse({"error": "Чат не найден"}, 404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
+
+
+async def export_handler(request: Request):
+    """Все чаты с сообщениями: резервная копия из настроек."""
+    denied = guard(request)
+    if denied:
+        return denied
+    uid = request.scope["account"]
+    index = await load_index(uid)
+    out = []
+    for cid, meta in index["chats"].items():
+        try:
+            chat = await _load_chat(uid, cid)
+        except Exception:
+            continue
+        if chat["messages"]:
+            out.append({"id": cid, "title": meta.get("title"), "pinned": bool(meta.get("pinned")),
+                        "folder": meta.get("folder") or "", "messages": chat["messages"]})
+    return JSONResponse({"chats": out})
