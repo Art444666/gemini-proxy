@@ -651,6 +651,18 @@ def start(uid, cid, payload, user):
     return run
 
 
+def glue_scrap(glue, answer, reasoning, calls):
+    """Склейка ретрая: оборванный кусок прошлой попытки + продолжение = полный ответ для чата."""
+    if not glue:
+        return answer, reasoning, calls
+    answer = (glue.get("content") or "") + answer
+    if glue.get("reasoning"):
+        reasoning = glue["reasoning"] + ("\n" if reasoning else "") + reasoning
+    if not calls and glue.get("tool_calls"):
+        calls = list(glue["tool_calls"])
+    return answer, reasoning, calls
+
+
 async def model_turn(run, working, tools, system, model, external, primary, candidates):
     """Один ход модели. Возвращает (answer, reasoning, calls, usage, error, reasoning_ms) или None — отмена."""
     uid = run["uid"]
@@ -668,9 +680,10 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                      else (M().gemini_model(model) or M().GEMINI_DEFAULT_MODEL))
     # ретрай после обрыва: в историю дописан неполный ответ, просим модель продолжить его
     scrap = (getattr(turn_with_retry, "scraps", None) or {}).pop(id(run), None)
-    if scrap and not run.get("resumed"):
-        body["messages"].append({"role": "assistant", "content": scrap.get("content") or "",
-                                 **({"tool_calls": scrap["tool_calls"]} if scrap.get("tool_calls") else {})})
+    glue = scrap if (scrap and not run.get("resumed")) else None
+    if glue:
+        body["messages"].append({"role": "assistant", "content": glue.get("content") or "",
+                                 **({"tool_calls": glue["tool_calls"]} if glue.get("tool_calls") else {})})
         body["messages"].append({"role": "user", "content": CONTINUE_NOTE})
     body = await M().compact.compact(body, lambda text: M().summarize_history(summary_model, text, uid=uid))
     # сжатие прошло: сводка видна пользователю как сообщение в чате
@@ -778,6 +791,8 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                 task.cancel()
     if answer and reasoning and not reasoning_ms:
         reasoning_ms = int((time.time() - turn_started) * 1000)
+    # полный ответ = оборванный кусок прошлой попытки + продолжение модели
+    answer, reasoning, calls = glue_scrap(glue, answer, reasoning, calls)
     failed = bool(err) and not answer and not calls
     # ретрай: частичный ответ не выбрасываем — модель допишет с места обрыва
     if err and (answer or calls) and not run["cancel"].is_set():
@@ -826,9 +841,14 @@ async def turn_with_retry(run, *args):
         attempt += 1
         wait_s = min(30, 2 ** min(attempt, 5))
         drop_events(run, "delta")  # обрывок неудачной попытки не показываем
+        scrap = (getattr(turn_with_retry, "scraps", None) or {}).get(id(run))
         emit(run, {"gateway_retry": {"attempt": attempt, "wait_ms": wait_s * 1000,
                                      "error": (err or "Модель вернула пустой ответ") + " — продолжаю с места обрыва",
-                                     "reset": True}}, "delta")
+                                     "reset": True,
+                                     "prefix": ({"content": scrap.get("content") or "",
+                                                 "reasoning": scrap.get("reasoning") or "",
+                                                 "calls": scrap.get("tool_calls") or []}
+                                                if scrap else None)}}, "delta")
         try:
             await asyncio.wait_for(run["cancel"].wait(), wait_s)
             return None
