@@ -160,3 +160,24 @@ async def sync_handler(request: Request):
         return JSONResponse({"error": "База недоступна"}, 503)
     usage.set_chats(uid, len(result.get("chats") or {}))
     return JSONResponse({**result, "durable": bool(TOKEN)})
+
+
+
+async def read_sync(uid):
+    """Данные аккаунта из базы только для чтения: серверному агенту нужны плагины и токены."""
+    if not TOKEN:
+        return unseal(MEMORY.get(uid, {}))
+    headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    url = f"{API}/repos/{REPO}/contents/{github_path(uid)}"
+    async with httpx.AsyncClient(headers=headers, timeout=30) as client:
+        response = await client.get(url)
+        if response.status_code == 404:
+            return {}
+        response.raise_for_status()
+        info = response.json()
+        if info.get("encoding") != "base64":  # файлы больше 1 МБ
+            blob = await client.get(f"{API}/repos/{REPO}/git/blobs/{info['sha']}")
+            blob.raise_for_status()
+            info = blob.json()
+        return unseal(json.loads(base64.b64decode(info["content"])))
