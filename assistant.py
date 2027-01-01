@@ -145,19 +145,83 @@ def slim(value):
     return value
 
 
+async def github_file(client, headers, repo, path, branch=""):
+    """(адрес, текст, sha) существующего текстового файла."""
+    url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
+    response = await client.get(url, headers=headers, params={"ref": branch} if branch else None)
+    data = response.json()
+    if response.status_code >= 400:
+        raise ValueError(f"GitHub {response.status_code}: {data.get('message', '')}")
+    if not isinstance(data, dict) or data.get("encoding") != "base64":
+        raise ValueError("Это не файл или он больше 1 МБ")
+    try:
+        return url, base64.b64decode(data["content"]).decode("utf-8"), data["sha"]
+    except UnicodeDecodeError:
+        raise ValueError("Файл не текстовый") from None
+
+
+def apply_edits(text, edits, append):
+    """Точечные замены и дописывание в конец. Любая ошибка отменяет всё."""
+    crlf = "\r\n" in text
+
+    def fit(part):
+        return part.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else part
+
+    if not isinstance(edits, list) or not (edits or append):
+        raise ValueError("Нужны edits [{old, new}] или append")
+    for number, edit in enumerate(edits, 1):
+        if not isinstance(edit, dict) or not isinstance(edit.get("old"), str) or not isinstance(edit.get("new"), str) or not edit["old"]:
+            raise ValueError(f"Правка {number}: нужны строки old (не пустая) и new")
+        old = fit(edit["old"])
+        found = text.count(old)
+        if found != 1:
+            raise ValueError(f"Правка {number}: фрагмент old найден {found} раз, нужен ровно 1")
+        text = text.replace(old, fit(edit["new"]))
+    return text + fit(append)
+
+
+def file_slice(path, text, start):
+    """Кусок файла с нужной строки, который целиком влезает в ответ."""
+    lines = text.splitlines(keepends=True)
+    start = max(1, start)
+    part, size, end = [], 0, start - 1
+    for line in lines[start - 1:]:
+        cost = len(json.dumps(line, ensure_ascii=False)) - 2
+        if size + cost > LIMIT - 500:
+            if not part:  # одна строка длиннее лимита
+                part.append(line[:LIMIT // 2])
+                end += 1
+            break
+        part.append(line)
+        size += cost
+        end += 1
+    result = {"path": path, "text": "".join(part), "start_line": start, "end_line": end, "total_lines": len(lines)}
+    if end < len(lines):
+        result["next_start_line"] = end + 1
+    return result
+
+
 async def github(client, tool, args, conf):
     headers = {"Authorization": "Bearer " + need(conf, "token", "Токен GitHub"), "Accept": "application/vnd.github+json"}
     path = str(args.get("path") or "")
-    if tool == "github_save_file":
+    if tool in ("github_save_file", "github_edit_file"):
         repo = str(args.get("repo") or conf.get("repo") or "")
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not path or ".." in path.split("/"):
             raise ValueError("Нужны repo вида owner/name и путь файла")
-        url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
-        body = {"message": str(args.get("message") or f"update {path}"),
-                "content": base64.b64encode(str(args.get("content") or "").encode()).decode()}
-        old = await client.get(url, headers=headers)
-        if old.status_code == 200:
-            body["sha"] = old.json()["sha"]
+        branch = str(args.get("branch") or "")
+        body = {"message": str(args.get("message") or f"update {path}")}
+        if tool == "github_edit_file":
+            url, text, body["sha"] = await github_file(client, headers, repo, path, branch)
+            content = apply_edits(text, args.get("edits") or [], str(args.get("append") or ""))
+        else:
+            url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
+            content = str(args.get("content") or "")
+            old = await client.get(url, headers=headers, params={"ref": branch} if branch else None)
+            if old.status_code == 200:
+                body["sha"] = old.json()["sha"]
+        if branch:
+            body["branch"] = branch
+        body["content"] = base64.b64encode(content.encode()).decode()
         response = await client.put(url, headers=headers, json=body)
     else:
         if not path.startswith("/"):
@@ -170,10 +234,11 @@ async def github(client, tool, args, conf):
     data = response.json() if response.content else {}
     if response.status_code >= 400:
         raise ValueError(f"GitHub {response.status_code}: {data.get('message', '')}")
-    if tool == "github_save_file":
+    if tool in ("github_save_file", "github_edit_file"):
         return {"saved": data["content"]["html_url"]}
     if isinstance(data, dict) and data.get("encoding") == "base64":
-        return {"path": data.get("path"), "text": base64.b64decode(data["content"]).decode("utf-8", "replace")[:LIMIT]}
+        text = base64.b64decode(data["content"]).decode("utf-8", "replace")
+        return file_slice(data.get("path"), text, int(args.get("start_line") or 1))
     return slim(data)
 
 
@@ -217,6 +282,7 @@ async def render(client, tool, args, conf):
 
 GROUPS = {"mail_list": mail, "mail_read": mail, "mail_send": mail, "telegram_messages": telegram,
           "telegram_send": telegram, "github_get": github, "github_change": github, "github_save_file": github,
+          "github_edit_file": github,
           "render_get": render, "render_change": render}
 
 
