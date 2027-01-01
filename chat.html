@@ -1311,6 +1311,8 @@ async function open(c) {
     modelPicked = false
     applyBase()
   }
+  const prev = currentChat
+  if (prev && prev !== c && !prev.count && !prev.running) api('DELETE', '/chats/' + prev.id).catch(() => {})
   if (currentChat !== c && eventCtrl) { eventCtrl.abort(); eventCtrl = null }
   currentChat = c
   if (c.unread) { c.unread = false; api('PATCH', '/chats/' + c.id, { unread: false }).catch(() => {}) }
@@ -1681,20 +1683,25 @@ function scrollBottom(force = false) {
   if (force || atBottom) lg.scrollTop = lg.scrollHeight
 }
 
-function deleteMessage(idx) {
-  if (!currentChat || currentChat.running) return
-  // результаты инструментов без своего вызова ломают следующий запрос
-  const ids = new Set((currentChat.messages[idx]?.tool_calls || []).map(c => c.id))
-  currentChat.messages = currentChat.messages.filter((m, i) => i !== idx && !(m.role === 'tool' && ids.has(m.tool_call_id)))
-  save(); render(); renderList()
+async function mutate(op, extra = {}, after) {
+  if (!currentChat || currentChat.running) return null
+  try {
+    const r = await api('POST', `/chats/${currentChat.id}/mutate`, { op, ...extra })
+    if (after) await after(r)
+    else await reloadCurrent()
+    refreshList()
+    return r
+  } catch (e) { alert(e.message); return null }
 }
 
-function editMessage(idx) {
-  if (!currentChat || currentChat.running) return
-  const m = currentChat.messages[idx]
+function deleteMessage(seq) {
+  mutate('delete_message', { seq })
+}
+
+function editMessage(seq) {
+  const m = msgMap.get(seq)
   if (!m || m.role !== 'user') return
   if (Array.isArray(m.content)) {
-    // текст и вложения возвращаются в поле ввода
     $('text').value = m.content.filter(p => p.type === 'text' && !p.label).map(p => p.text || '').join('\n')
     currentAttachments = m.content.flatMap(p => {
       if (p.type === 'file' && p.file?.file_data) {
@@ -1707,17 +1714,13 @@ function editMessage(idx) {
   } else $('text').value = m.content || ''
   $('text').focus()
   $('text').dispatchEvent(new Event('input'))
-  currentChat.messages.splice(idx)
-  save(); render()
+  mutate('truncate_from', { seq })
 }
 
-function regenerateFrom(idx) {
-  if (!currentChat || currentChat.running) return
-  const target = currentChat.messages[idx]
+function regenerateFrom(seq) {
+  const target = msgMap.get(seq)
   if (target && target.role === 'assistant') {
-    currentChat.messages.splice(idx)
-    save(); render()
-    reply(currentChat)
+    mutate('truncate_from', { seq }, async r => { if (r) { await reloadCurrent(); runAgent(currentChat) } })
   }
 }
 
@@ -2526,10 +2529,9 @@ async function reply(chatRef) {
 }
 
 function autoPreview(chat) {
-  const last = chat.messages[chat.messages.length - 1]
+  if (chat !== currentChat) return
+  const last = msgMap.get(msgTotal - 1)
   if (last?.role !== 'assistant' || typeof last.content !== 'string') return
-  // после чужого текста (поиск, MCP, почта) скрипты страницы сами не запускаются
-  if (chat.messages.some(m => m.role === 'tool' && m.name !== 'run_bash' && m.name !== 'send_file' && !String(m.name).startsWith('memory_'))) return
   const page = [...last.content.matchAll(/^```html[^\n]*\n((?:(?!^```)[\s\S])*?<\/html>)\s*^```/gim)].pop()
   if (page) openEditor(page[1], 'html')
 }
@@ -3291,25 +3293,57 @@ function applyRemote(data, meta, plugins) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow() })
 setInterval(() => { if (!document.hidden) syncNow() }, 30000)
 
-try {
+// синхронизация теперь не нужна: чаты живут на сервере
+async function syncNow() { return refreshList() }
+
+async function migrateLocalChats() {
+  if (store.get('migrated_server')) return
+  let local = []
+  try { local = JSON.parse(store.get('chats') || '[]') || [] } catch {}
+  if (Array.isArray(local) && local.length) {
+    try {
+      const items = local.filter(c => c && Array.isArray(c.messages) && c.messages.length)
+        .map(c => ({ id: c.id, title: c.title, pinned: !!c.pinned, folder: c.folder || '', messages: c.messages.map(serializeMessage) }))
+      if (items.length) await api('POST', '/chats/import', { chats: items })
+      store.set('chats_backup', JSON.stringify(local))
+    } catch (e) { console.warn('migrate:', e); return }
+  }
+  store.set('migrated_server', '1')
+  store.del('chats')
+  store.del('active_stream')
+}
+
+async function initApp() {
   applyUI()
-  syncNow()
   drawBg()
-  store.del('token')  // стираем токен, сохранённый прежней версией
+  store.del('token')
   loadSettings()
   const savedEffort = store.get('reasoning') || ''
-  // раньше хранился номер ступени 0-4
   REASONING_PREF = /^[0-4]$/.test(savedEffort) ? ['', 'low', 'medium', 'high', 'ultra'][savedEffort] : savedEffort === 'auto' ? '' : savedEffort
   updatePickerTrigger()
-  chats = loadChats()
-  if (!chats.length) open()
-  else open(chats[0])
   models()
-  tryResumeStream()
-} catch (err) {
+  await migrateLocalChats()
+  const list = await refreshList()
+  if (!chats.length) open()
+  else {
+    const running = chats.find(c => c.running)
+    open(running || chats[0])
+  }
+  if (!list || list.durable === false) $('sync-state').textContent = 'База не подключена: чаты живут до перезапуска сервера'
+}
+
+initApp().catch(err => {
   console.error('init failed:', err)
   try { const box = el('div', { className: 'm error' }); box.textContent = 'Ошибка инициализации: ' + (err?.message || err); $('log').append(box) } catch {}
-}
+})
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return
+  refreshList().then(() => {
+    if (currentChat && currentChat.running && !eventCtrl) attachEvents(currentChat)
+  })
+})
+setInterval(() => { if (!document.hidden) refreshList() }, 20000)
 </script>
 <script>
 // Блокировка: кнопка, Ctrl+L, простой (если задан LOCK_MINUTES); и регистрация отпечатка
@@ -3571,7 +3605,7 @@ try {
 }
 </script>
 <script>
-const allPlugins = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }
+const allPlugins = () => { try { return JSON.parse(store.get('plugins')) || [] } catch { return [] } }  // плагины для интерфейса; агент берёт их с сервера
 const pluginList = () => allPlugins().filter(p => !p.removed)
 const activePlugins = () => pluginList().filter(p => !p.off)
 const allSkills = () => activePlugins().flatMap(p => p.skills)
