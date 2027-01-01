@@ -25,6 +25,7 @@ import compact
 import effort as effort_levels
 from assistant import assistant_handler, tts_handler
 from telegram_user import login_handler as telegram_login_handler
+import models_policy
 import providers
 import memory_store
 import sandbox_store
@@ -1474,7 +1475,18 @@ async def read_chat_body(request: Request):
     request.state.session = session_cache.session_id(request.headers, body, request.scope.get("account"))
     body.pop("session_id", None)  # Google на незнакомые поля отвечает 400
     model = str(body.get("model") or "")
-    model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
+    if models_policy.limited(request.scope.get("account")):
+        # проверяется то имя, которое реально уйдёт провайдеру: незнакомое Google заменяется на модель сервера
+        external = providers.resolve(model)
+        target = model if external else gemini_model(model) if model else models_policy.FREE_DEFAULT
+        if not models_policy.allowed(target):
+            return None, error_response(
+                f"Модель {target} недоступна обычному аккаунту. Выберите бесплатную или дешёвую из списка",
+                403, "invalid_request_error", "model_not_allowed")
+        body["model"] = target
+        model = models_policy.FREE_DEFAULT if external else target  # пересказ идёт в Google
+    else:
+        model = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     body = await compact.compact(body, lambda text: summarize_history(model, text))
     body = process_reasoning_and_sandbox(body) or body
     return body, None
@@ -1591,6 +1603,8 @@ async def run_chat(request: Request, body: dict, given_id, sid):
     requested_effort = body.get("reasoning_effort")
     primary = gemini_model(model) if model else GEMINI_DEFAULT_MODEL
     candidates = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
+    if models_policy.limited(request.scope.get("account")):  # запасные модели не должны обходить запрет
+        candidates = [m for m in candidates if models_policy.allowed(m)]
 
     if stream:
         stream_id = stream_key(request, sid or uuid.uuid4().hex)
@@ -1674,6 +1688,11 @@ async def models_handler(request: Request):
         data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"],
                      "efforts": effort_levels.levels(item["id"])})
     data += await providers.list_models()  # уровни сообщает сам агрегатор
+    data = models_policy.drop_paid_twins(data)
+    if models_policy.limited(request.scope.get("account")):
+        data = [m for m in data if models_policy.allowed(m["id"])] or [
+            {"id": models_policy.FREE_DEFAULT, "object": "model", "created": 0, "owned_by": "google",
+             "efforts": effort_levels.levels(models_policy.FREE_DEFAULT)}]
     return JSONResponse(content={"object": "list", "data": data})
 
 

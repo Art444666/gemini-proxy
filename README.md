@@ -73,7 +73,11 @@ no code changes. Pick any Latin name instead of `OPENROUTER`:
 | `AGG_OPENROUTER_KEY` | key, or several separated by commas |
 | `AGG_OPENROUTER_MODELS` | optional: comma-separated model ids to show (default: all) |
 
-Models appear in the chat as `openrouter/<model id>`. Every signed-in account can use them.
+Models appear in the chat as `openrouter/<model id>`.
+
+Accounts on the free plan get only free (`:free`) and cheap models (Gemini flash-lite, Gemma, Nemotron nano);
+`FREE_PLAN_MODELS` adds more (comma-separated full ids). The owner, the API token and paid plans get everything.
+A paid aggregator model that also has a free copy is hidden from the list.
 
 ## Accounts
 

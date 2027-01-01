@@ -955,6 +955,8 @@ const MAIN_MODELS = [
   [/gemini-3-1(?!\d)/, 'Gemini 3.1'],
   [/gemini(-4)?-hydrogen/, 'Рабочая лошадка Gemini 4'],
   [/nemotron.*ultra/, 'Крупная открытая модель NVIDIA: рассуждения и агенты'],
+  [/nemotron.*(vl|omni)(?![a-z])/, 'Простая модель NVIDIA: различает фото'],
+  [/nemotron.*nano(?!.*(vl|omni))/, 'Лёгкая модель NVIDIA для простых задач'],
   [/claude-sonnet-5-5(?!\d)/, 'Код и повседневная работа'],
   [/claude-sonnet-5-6(?!\d)/, 'Новее и надёжнее Sonnet 5.5: код и документы'],
   [/deepseek.*4-1-flash/, 'Очень дешёвая и быстрая, хороша в коде'],
@@ -966,9 +968,10 @@ const DEFAULT_BASE = /nemotron.*ultra/
 const slug = id => id.split('/').pop().toLowerCase().replace(/[^a-z0-9]+/g, '-')
 const mainEntry = id => MAIN_MODELS.find(([re]) => re.test(slug(id)))
 const describe = id => mainEntry(id)?.[1] || MODEL_DESC[id] || ''
-// простые id идут раньше: без префикса агрегатора и без пометок вроде :free или даты
+const isFree = id => /[:-]free$/i.test(id)
+// раньше идут прямые id без префикса агрегатора, затем бесплатные, затем короткие
 const plainFirst = ids => [...ids].filter(id => !id.endsWith(':batch'))
-  .sort((a, b) => a.includes('/') - b.includes('/') || a.length - b.length)
+  .sort((a, b) => a.includes('/') - b.includes('/') || isFree(b) - isFree(a) || a.length - b.length)
 function mainModels(ids) {
   const seen = new Set(), out = [], sorted = plainFirst(ids)
   for (const [re] of MAIN_MODELS) for (const id of sorted) {
@@ -981,7 +984,8 @@ function mainModels(ids) {
 let modelPicked = false, serverDefault = ''
 function baseModel() {
   if (MODELS.includes(UI.baseModel)) return UI.baseModel
-  return plainFirst(MODELS).find(id => DEFAULT_BASE.test(slug(id))) || (MODELS.includes(serverDefault) ? serverDefault : MODELS[0])
+  const preferred = plainFirst(MODELS).filter(id => DEFAULT_BASE.test(slug(id)))
+  return preferred.find(isFree) || preferred[0] || (MODELS.includes(serverDefault) ? serverDefault : MODELS[0])
 }
 function applyBase() {
   if (!MODELS.length || modelPicked) return
@@ -4087,9 +4091,10 @@ async function paintAdmin() {
     box.replaceChildren(everyone, ...users.map(u => {
       const card = el('fieldset', { className: 'set-card' })
       card.append(el('legend', { textContent: u.name + (u.badge ? ' · ' + u.badge : '') + (u.blocked ? ' · заблокирован' : '') }))
+      if (u.email) card.append(help('Почта (подтверждена): ' + u.email))
       if (!u.owner) {
         const plan = el('select')
-        for (const [value, text] of [['free', 'обычный (30)'], ['pro', 'pro (150)'], ['max', 'max (500)'], ['ultra', 'ultra+ (2000)']]) plan.append(el('option', { value, textContent: text }))
+        for (const [value, text] of [['free', 'обычный (30, дешёвые модели)'], ['pro', 'pro (150)'], ['max', 'max (500)'], ['ultra', 'ultra+ (2000)']]) plan.append(el('option', { value, textContent: text }))
         plan.value = u.plan
         plan.onchange = () => save({ id: u.id, plan: plan.value })
         const limit = el('input', { type: 'number', min: 0, placeholder: 'Свой лимит в день', value: u.custom ?? '' })
@@ -4100,7 +4105,6 @@ async function paintAdmin() {
         line.append(el('button', { type: 'button', className: 'ui-btn', textContent: u.sandbox ? 'Отключить песочницу' : 'Включить песочницу', onclick: () => save({ id: u.id, sandbox_enabled: !u.sandbox }) }))
         card.append(plan, limit, line, ...composer(u.id, 'Отправить этому пользователю'))
       }
-      if (u.email) card.append(help('Почта: ' + u.email))
       card.append(...statLines(u))
       return card
     }))
