@@ -4214,14 +4214,12 @@ function paintMessage(info) {
   win.append(card)
   document.body.append(win)
 }
-let sandboxAllowed
-async function paintSandbox(allowed) {
-  if (sandboxAllowed === allowed) return
+// проверяем каждый раз: при сбое загрузки или деплое кнопка не должна пропасть до перезагрузки страницы
+async function paintSandbox() {
   const health = await getJson('/healthz')
-  $('sbox').hidden = !health.sandbox
-  sandboxAllowed = allowed
+  if ('sandbox' in health) $('sbox').hidden = !health.sandbox
 }
-const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); paintMessage(info); paintSandbox(info.sandbox).catch(() => {}); $('admin-tab').hidden = !info.owner }).catch(() => {})
+const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); paintMessage(info); paintSandbox().catch(() => {}); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
 setInterval(checkAccount, 15000)
 
