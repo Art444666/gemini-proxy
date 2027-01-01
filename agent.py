@@ -26,6 +26,7 @@ import providers
 import sandbox_store
 import sync_store
 import telegram_user
+import usage
 import user_isolation
 import websearch
 
@@ -845,6 +846,9 @@ async def run_handler(request: Request):
         if content is not None:
             if not isinstance(content, (str, list)):
                 return JSONResponse({"error": "content должен быть строкой или списком"}, 400)
+            active = RUNS.get(f"{uid}:{cid}")
+            if active and not active["done"]:
+                return JSONResponse({"error": "Чат уже отвечает"}, 409)
             title = None
             if not index["chats"][cid].get("count"):
                 title = text_of({"content": content})[:40] or None
@@ -946,8 +950,9 @@ async def compact_handler(request: Request):
         summary = await M().summarize_history(model, transcript(part), prompt, uid)
         if not summary:
             return JSONResponse({"error": "Модель вернула пустую сводку"}, 502)
-        seq = await chat_store.append(uid, cid, {"role": "user", "content": "[Сводка предыдущей части разговора]\n" + summary, "compact": True})
-        return JSONResponse({"ok": True, "seq": seq})
+        note = {"role": "user", "content": "[Сводка предыдущей части разговора]\n" + summary, "compact": True}
+        seq = await chat_store.append(uid, cid, note)
+        return JSONResponse({"ok": True, "seq": seq, "message": note})
     except KeyError:
         return JSONResponse({"error": "Чат не найден"}, 404)
     except ValueError as exc:
