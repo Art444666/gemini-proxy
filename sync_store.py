@@ -167,7 +167,6 @@ async def sync_handler(request: Request):
     return JSONResponse({**result, "durable": bool(TOKEN)})
 
 
-
 async def read_sync(uid):
     """Данные аккаунта из базы только для чтения: серверному агенту нужны плагины и токены."""
     if not TOKEN:
