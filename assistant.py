@@ -11,6 +11,7 @@ from email.header import decode_header, make_header
 from urllib.parse import quote
 
 import httpx
+import accounts
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -18,8 +19,10 @@ import telegram_user
 from plugins import check_public
 from websearch import page_text
 
-FISH_KEY = os.environ.pop("FISH_API_KEY", "").strip()
-FISH_MODEL = os.getenv("FISH_MODEL", "").strip() or "s2.1-pro-free"
+# общий ключ озвучки для всех аккаунтов; FISH_API_KEY в окружении его заменяет. В браузер не отдаётся
+FISH_KEY = os.environ.pop("FISH_API_KEY", "").strip() or "sk-fish-UrTZ0DFKgMi1HpGA5I7JFiw15Ibtf6oU0Pw2zOfYTgW4Izkoe"
+FISH_MODEL = "s3-pro-free"  # опечатку Fish не считает ошибкой, а списывает деньги как за s3-pro
+FISH_VOICE = "b8957d960f8d415a8388a8e45c3dfeab"  # базовый голос
 IMAP_HOSTS = {"gmail.com": "imap.gmail.com", "yandex.ru": "imap.yandex.ru", "ya.ru": "imap.yandex.ru",
               "mail.ru": "imap.mail.ru", "bk.ru": "imap.mail.ru", "inbox.ru": "imap.mail.ru",
               "list.ru": "imap.mail.ru", "gmx.de": "imap.gmx.net", "web.de": "imap.web.de",
@@ -355,21 +358,27 @@ async def assistant_handler(request: Request):
 async def tts_handler(request: Request):
     if not request.scope.get("app_session"):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
+    if accounts.USERS.get(request.scope.get("account"), {}).get("blocked"):  # общий ключ не для заблокированных
+        return JSONResponse({"error": "Аккаунт заблокирован администратором"}, 403)
     try:
         body = await request.json()
         key = str(body.get("key") or "").strip() or FISH_KEY
         if not key:
             return JSONResponse({"error": "Нет ключа Fish Audio: Настройки → Голос"}, 400)
-        payload = {"text": str(body.get("text") or "")[:3000], "format": "mp3"}
-        if body.get("voice"):
-            payload["reference_id"] = str(body["voice"]).strip()
+        text = str(body.get("text") or "").strip()[:3000]
+        if not text:
+            return JSONResponse({"error": "Нечего озвучивать"}, 400)
+        voice = str(body.get("voice") or "").strip() or FISH_VOICE
+        payload = {"text": text, "format": "mp3", "reference_id": voice}
         async with httpx.AsyncClient(timeout=60) as client:
             response = await client.post("https://api.fish.audio/v1/tts", json=payload,
                                          headers={"Authorization": f"Bearer {key}", "model": FISH_MODEL})
         if response.status_code != 200:
-            return JSONResponse({"error": f"Fish Audio: HTTP {response.status_code}"}, 502)
+            hint = {400: "неверный ID голоса или запрос", 401: "ключ не подходит",
+                    402: "бесплатный доступ закончился или нет средств", 429: "слишком много запросов"}
+            return JSONResponse({"error": f"Fish Audio: {hint.get(response.status_code, 'HTTP ' + str(response.status_code))}"}, 502)
         return Response(response.content, media_type="audio/mpeg")
-    except (ValueError, httpx.HTTPError) as exc:
+    except (ValueError, AttributeError, httpx.HTTPError) as exc:
         return JSONResponse({"error": f"Озвучка не получилась: {exc.__class__.__name__}"}, 502)
 
 

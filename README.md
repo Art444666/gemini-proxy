@@ -173,8 +173,8 @@ reads is untrusted; turn web search off while working with private chats.
 ## Voice mode
 
 The headphones button starts a conversation: the browser's speech recognition (Google in Chrome)
-listens, Fish Audio (`/tts`) speaks. Set the key in Settings → Голос or `FISH_API_KEY`;
-`FISH_MODEL` defaults to `s2.1-pro-free`.
+listens, Fish Audio (`/tts`) speaks for every account with a shared key (`FISH_API_KEY` overrides it);
+the model is always `s3-pro-free`.
 
 ## Sandbox files
 

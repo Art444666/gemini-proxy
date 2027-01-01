@@ -493,6 +493,14 @@ footer.composer{position:relative}
 #talk{width:36px;height:36px;border-radius:8px;padding:0}
 #voice-bar{display:flex;align-items:center;gap:12px;padding:6px 2px 10px}
 #voice-bar[hidden]{display:none}
+#v-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.v-card{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--border);border-radius:14px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s,background .15s}
+.v-card:hover{border-color:var(--border-strong);transform:translateY(-1px)}
+.v-card[aria-checked="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.v-card i{flex:none;width:34px;height:34px;border-radius:50%;background:radial-gradient(circle at 32% 30%,#fff,hsl(var(--h) 85% 66%) 42%,hsl(calc(var(--h) + 50) 70% 38%))}
+.v-card b{display:block;font-size:14px}
+.v-card small{display:block;font-size:12px;color:var(--text-mute)}
+@media (prefers-reduced-motion:reduce){.v-card{transition:none}.v-card:hover{transform:none}}
 #voice-bar>div{flex:1;min-width:0}
 #voice-bar small{display:block;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #v-orb{width:42px;height:42px;flex-shrink:0;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff8,var(--accent) 55%)}
@@ -864,7 +872,7 @@ aside>.x-btn{display:none}
 
 </section>
 <section data-p="voice" hidden>
-<p class="setting-help">Речь распознаёт Google (в браузере Chrome), отвечает голос Fish Audio. Без ключа говорит голос браузера.</p><div class="setting-row"><label for="v-key">Ключ Fish Audio</label><input id="v-key" type="password" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="v-voice">ID голоса (необязательно)</label><input id="v-voice" type="text" placeholder="reference_id из библиотеки Fish Audio" autocomplete="off"></div><div class="setting-row"><label for="v-lang">Язык речи</label><select id="v-lang"><option value="ru-RU">Русский</option><option value="de-DE">Deutsch</option><option value="en-US">English</option></select></div><div class="line"><button class="ui-btn primary" id="v-save">Сохранить</button><button class="ui-btn" id="v-test">Проверить голос</button></div>
+<p class="setting-help">Речь распознаёт Google (в браузере Chrome), отвечает голос Fish Audio (S3 Pro), ключ уже есть на сервере. Если Fish недоступен, говорит голос браузера.</p><div class="setting-row"><label>Голос ассистента</label><div id="v-cards" role="radiogroup" aria-label="Голос ассистента"></div></div><div class="setting-row"><label for="v-voice">Свой голос по ID</label><input id="v-voice" type="text" placeholder="ID из адреса fish.audio/m/…" autocomplete="off"></div><div class="setting-row"><label for="v-key">Свой ключ Fish Audio (необязательно)</label><input id="v-key" type="password" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="v-lang">Язык речи</label><select id="v-lang"><option value="ru-RU">Русский</option><option value="de-DE">Deutsch</option><option value="en-US">English</option></select></div><div class="line"><button class="ui-btn primary" id="v-save">Сохранить</button><button class="ui-btn" id="v-test">Проверить голос</button></div>
 </section>
 <section data-p="helper" hidden>
 <fieldset class="set-card" data-helper="mail"><legend><svg class="ic" aria-hidden="true"><use href="#i-mail"/></svg> Почта</legend><p class="setting-help">Чтение по IMAP с паролем приложения (для Gmail: Аккаунт Google → Безопасность → Пароли приложений).</p><div class="setting-row"><label for="as-mail-email">Адрес</label><input id="as-mail-email" type="email" placeholder="you@gmail.com" autocomplete="off"></div><div class="setting-row"><label for="as-mail-password">Пароль приложения</label><input id="as-mail-password" type="password" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="as-mail-host">IMAP-сервер (для Gmail пусто)</label><input id="as-mail-host" type="text" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="as-mail-send_url">URL отправки (Apps Script)</label><input id="as-mail-send_url" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div><div class="setting-row"><label for="as-mail-send_key">Ключ отправки</label><input id="as-mail-send_key" type="password" placeholder="" autocomplete="off"></div><details><summary>Как включить отправку</summary><p class="setting-help">script.google.com → новый проект → вставить код, заменить ключ → Развернуть → Веб-приложение, «Выполнять как: я», «Доступ: все».</p><pre>function doPost(e){const d=JSON.parse(e.postData.contents)
@@ -1895,6 +1903,7 @@ function quoteMessage(m) {
 }
 
 function speak(text, btn) {
+  if (btn && window.readAloud) return window.readAloud(text, btn)
   if (!('speechSynthesis' in window)) return
   if (window.speechSynthesis.speaking) { window.speechSynthesis.cancel(); return }
   const utter = new SpeechSynthesisUtterance(text.slice(0, 4000))
@@ -4195,7 +4204,8 @@ function expandCommand(text) {
     }
     paintTg()
     const v = conf('voice')
-    fill($('v-key'), v.key || ''); fill($('v-voice'), v.voice || ''); fill($('v-lang'), v.lang || 'ru-RU')
+    fill($('v-key'), v.key || ''); fill($('v-voice'), VOICES.some(x => x[0] === v.voice) ? '' : v.voice || ''); fill($('v-lang'), v.lang || 'ru-RU')
+    paintVoices()
   }
   for (const card of document.querySelectorAll('[data-helper]')) {
     const kind = card.dataset.helper, state = card.querySelector('.set-state')
@@ -4335,12 +4345,81 @@ function expandCommand(text) {
   const missing = Object.keys(NAMES).filter(k => !have.has(NAMES[k])).map(k => ({ ...plugin(k, true), t: 1 }))
   if (missing.length) { store.set('plugins', JSON.stringify([...pluginApi_.all(), ...missing])); refreshCommands() }
 
+  // ===== голоса =====
+  // [id, имя, подпись, оттенок]; первый — базовый
+  const VOICES = [
+    ['b8957d960f8d415a8388a8e45c3dfeab', 'Базовый', 'Стандартный голос ассистента', 228],
+    ['933563129e564b19a115bedd57b7406a', 'Sarah', 'Женский, из библиотеки Fish', 330],
+    ['ca3007f96ae7499ab87d27ea3599956a', 'E-Girl', 'Из библиотеки Fish', 275],
+    ['9a9cf47702da476aa4629e2506d4a857', 'English', 'Английский голос', 165],
+  ]
+  const voiceId = () => conf('voice').voice || VOICES[0][0]
+  function paintVoices() {
+    for (const card of $('v-cards').children) card.setAttribute('aria-checked', card.dataset.id === ($('v-voice').value.trim() || voiceId()))
+  }
+  $('v-cards').append(...VOICES.map(([id, name, about, hue]) => {
+    const card = document.createElement('button')
+    card.type = 'button'; card.className = 'v-card'; card.dataset.id = id; card.setAttribute('role', 'radio')
+    card.innerHTML = `<i style="--h:${hue}"></i><span><b>${name}</b><small>${about}</small></span>`
+    card.onclick = () => {
+      $('v-voice').value = $('v-voice').dataset.filled = ''
+      setMcpToken('assistant:voice', JSON.stringify({ ...conf('voice'), voice: id })); scheduleSync(); paintVoices()
+    }
+    return card
+  }))
+  paintVoices()
+
+  async function fishAudio(text, settings = conf('voice')) {
+    const r = await fetch('/tts', { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ text, key: settings.key, voice: settings.voice }) })
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      throw new Error(d.error?.message || d.error || 'HTTP ' + r.status)
+    }
+    return URL.createObjectURL(await r.blob())
+  }
+  function play(url, onended) {
+    URL.revokeObjectURL(player.src)
+    player.src = url
+    player.onended = onended
+    return player.play()
+  }
+
+  // кнопка «Озвучить» под ответом: тот же голос, что и в разговоре
+  let reading = null  // { btn }
+  function silence() {
+    if (!reading) return
+    withIcon(reading.btn, 'volume'); reading = null
+    player.onended = null; player.pause(); window.speechSynthesis?.cancel()
+  }
+  window.readAloud = async (text, btn) => {
+    const same = reading?.btn === btn
+    silence()
+    if (same) return
+    if (window.voiceOn) stop()
+    const job = reading = { btn }
+    const done = () => { if (reading === job) silence() }
+    withIcon(btn, 'stop'); unlock()
+    try {
+      const url = await fishAudio(plain(text, 3000))
+      if (reading !== job) return URL.revokeObjectURL(url)
+      await play(url, done)
+    } catch (err) {
+      if (reading !== job) return
+      console.warn('Fish Audio:', err.message)
+      if (!window.speechSynthesis) return done()
+      const u = new SpeechSynthesisUtterance(plain(text, 3000))
+      u.lang = /[а-яё]/i.test(text) ? 'ru-RU' : 'en-US'
+      u.onend = u.onerror = done
+      speechSynthesis.speak(u)
+    }
+  }
+
   // ===== режим разговора =====
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
   const player = new Audio()
   let rec = null, turn = 0
   const state = (name, label, heard = '') => { $('voice-bar').dataset.s = name; $('v-state').textContent = label; $('v-heard').textContent = heard }
-  const plain = text => text.replace(/```[\s\S]*?```/g, ' Код в чате. ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '').replace(/[*_#`>|]/g, '').trim().slice(0, 1500)
+  const plain = (text, limit = 1500) => text.replace(/```[\s\S]*?```/g, ' Код в чате. ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '').replace(/[*_#`>|]/g, '').trim().slice(0, limit)
   function hush() { player.onended = null; player.pause(); window.speechSynthesis?.cancel(); if (rec) { rec.onend = rec.onresult = rec.onerror = null; rec.abort(); rec = null } }
   function stop() { window.voiceOn = false; turn++; hush(); $('voice-bar').hidden = true }
   function listen() {
@@ -4374,14 +4453,9 @@ function expandCommand(text) {
     const next = () => { if (my === turn) window.voiceOn ? listen() : null }
     const v = conf('voice')
     try {
-      const r = await fetch('/tts', { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ text, key: v.key, voice: v.voice }) })
-      if (!r.ok) throw new Error((await r.json()).error)
-      const audio = await r.blob()
-      if (my !== turn) return
-      URL.revokeObjectURL(player.src)
-      player.src = URL.createObjectURL(audio)
-      player.onended = next
-      await player.play()
+      const url = await fishAudio(text)
+      if (my !== turn) return URL.revokeObjectURL(url)
+      await play(url, next)
     } catch (err) {
       if (my !== turn) return
       $('v-heard').textContent = 'Fish Audio: ' + err.message
@@ -4395,22 +4469,24 @@ function expandCommand(text) {
   $('talk').onclick = () => {
     if (window.voiceOn) return stop()
     if (!Recognition) return alert('Режим разговора работает в Chrome или Edge')
+    silence()
     window.voiceOn = true; $('voice-bar').hidden = false; unlock(); listen()
   }
   $('v-stop').onclick = stop
   $('v-orb').onclick = () => { if (!currentChat?.running) listen() }
   const saveVoice = () => {
     for (const id of ['v-key', 'v-voice', 'v-lang']) $(id).value = $(id).dataset.filled = $(id).value.trim()
-    const v = { key: $('v-key').value, voice: $('v-voice').value, lang: $('v-lang').value }
+    const picked = VOICES.some(x => x[0] === conf('voice').voice) ? conf('voice').voice : ''
+    const v = { key: $('v-key').value, voice: $('v-voice').value || picked, lang: $('v-lang').value }
     if (!v.key && !v.voice && v.lang === 'ru-RU' && !mcpTokens()['assistant:voice']) return
     setMcpToken('assistant:voice', JSON.stringify(v)); scheduleSync()
   }
-  $('v-save').onclick = () => { saveVoice(); alert('Голос сохранён') }
+  $('v-voice').oninput = paintVoices
+  $('v-save').onclick = () => { saveVoice(); paintVoices(); alert('Голос сохранён') }
   $('v-test').onclick = async () => {
-    saveVoice(); unlock()
-    const r = await fetch('/tts', { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'Привет! Это проверка голоса.', ...conf('voice') }) })
-    if (!r.ok) return alert((await r.json()).error)
-    player.onended = null; player.src = URL.createObjectURL(await r.blob()); player.play()
+    saveVoice(); paintVoices(); silence(); unlock()
+    try { await play(await fishAudio('Привет! Это проверка голоса.'), null) }
+    catch (err) { alert(err.message) }
   }
 })()
 
