@@ -35,6 +35,10 @@ import websearch
 
 CONFIRM_TTL = 3600      # сколько ждём разрешения пользователя на действие
 STEPS_MAX = int(os.getenv("STEPS_MAX", "1000"))  # шагов инструментов подряд (1000 = практически без лимита)
+AUTO_RESUME = os.getenv("AUTO_RESUME", "1") not in ("0", "false", "off")  # продолжать прерванное после рестарта
+RESUME_NOTE = ("[Сервер перезапустился: продолжаю прерванную задачу.\n"
+               "Вот полная история диалога до прерывания. Продолжай работу с места остановки: "
+               "доведи задачу до конца и дай ответ.]")
 EVENTS_MAX = 20000      # кадров событий в памяти на один запуск
 REPLAY_TTL = 1800       # сколько после конца живёт поток событий для переподключения
 RUNS = {}
@@ -634,7 +638,8 @@ def start(uid, cid, payload, user):
            "events": [], "ids": 0, "event": asyncio.Event(), "done": False, "finished": 0,
            "cancel": asyncio.Event(), "confirms": {}, "viewers": 0, "interrupted": False,
            "session": f"agent-{cid}", "pending": None, "st": None, "model_task": None,
-           "mapping": {}, "tokens": {}, "data": {}, "hook_session": "", "user_hook": ""}
+           "mapping": {}, "tokens": {}, "data": {}, "hook_session": "", "user_hook": "",
+           "resumed": False, "compact_noted": False}
     RUNS[key] = run
     chat_store.RUNNING.add(key)
     run["task"] = asyncio.create_task(_run(run))
@@ -657,6 +662,18 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
     summary_model = (models_policy.FREE_DEFAULT if models_policy.limited(uid)
                      else (M().gemini_model(model) or M().GEMINI_DEFAULT_MODEL))
     body = await M().compact.compact(body, lambda text: M().summarize_history(summary_model, text, uid=uid))
+    # сжатие прошло: сводка видна пользователю как сообщение в чате
+    compacted = next((m for m in body.get("messages") or []
+                      if isinstance(m, dict) and m.get("role") == "user"
+                      and isinstance(m.get("content"), str)
+                      and m["content"].startswith("[Сводка")), None)
+    if compacted and not run.get("compact_noted"):
+        run["compact_noted"] = True  # одно сообщение о сжатии на прогон, не на каждый шаг
+        note = {"role": "user", "compact": True, "auto": True, "content": compacted["content"]}
+        try:
+            await commit(run, note)
+        except Exception:
+            pass
     body = M().process_reasoning_and_sandbox(body) or body
     cache_key = None
     # только первый ход нового сообщения: «перегенерировать» всегда идёт в модель
@@ -813,6 +830,16 @@ async def _run(run):
             seq = run["user"]["seq"]
             working = working[:seq] + [run["user"]["message"]]
             user_msg = working[-1]
+        if run.get("resumed"):
+            # после перезапуска сервера: модель получает историю и просится продолжить с места обрыва
+            note = {"role": "user", "content": RESUME_NOTE, "resume": True}
+            working = [m for m in working
+                       if not (isinstance(m, dict) and m.get("content") == RESUME_NOTE)]
+            working.append(note)
+            try:
+                await commit(run, note)  # заметка видна в чате: продолжаю прерванное
+            except Exception:
+                pass
         tools, system, mapping, tokens, data = await prepare(uid, payload)
         run["mapping"], run["tokens"], run["data"] = mapping, tokens, data
         model = pick_model(uid, payload)
@@ -1113,6 +1140,34 @@ async def shutdown():
         tasks.append(run["task"])
     if tasks:
         await asyncio.wait(tasks, timeout=8)
+
+
+async def resume_runs():
+    """После перезапуска сервера: чаты, чья работа оборвалась рестартом, продолжаются сами."""
+    if not AUTO_RESUME:
+        return
+    import accounts
+    try:
+        await accounts.load()  # без этого USERS пуст до первого входа пользователя
+    except Exception as exc:
+        print(f"[resume] база аккаунтов не прочитана: {exc.__class__.__name__}", flush=True)
+        return
+    for uid in list(accounts.USERS):
+        try:
+            index = await chat_store.load_index(uid)
+        except Exception as exc:
+            print(f"[resume] индекс {uid} не прочитан: {exc.__class__.__name__}", flush=True)
+            continue
+        for cid, meta in list(index["chats"].items()):
+            err = str((meta or {}).get("error") or "")
+            if "перезапустился" not in err or f"{uid}:{cid}" in chat_store.RUNNING:
+                continue
+            try:
+                run = start(uid, cid, {"model": "", "retry": True, "auto_ok": True}, None)
+                run["resumed"] = True
+                print(f"[resume] продолжаю чат {cid} ({uid})", flush=True)
+            except Exception as exc:
+                print(f"[resume] чат {cid} не продолжен: {exc.__class__.__name__}", flush=True)
 
 
 def start_janitor():
