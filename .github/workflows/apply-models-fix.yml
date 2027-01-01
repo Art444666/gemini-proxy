@@ -11,74 +11,151 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cat > /tmp/fix.py <<'PY'
+          cat > /tmp/edit.py <<'PY'
           def sub(f, old, new):
               s = open(f, encoding='utf-8', newline='').read()
+              crlf = '\r\n' in s
+              if crlf: old, new = old.replace('\n', '\r\n'), new.replace('\n', '\r\n')
               assert s.count(old) == 1, (f, old, s.count(old))
               open(f, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
 
-          s = open('chat.html', encoding='utf-8', newline='').read()
-          a = s.index('async function models() {'); b = s.index('async function fileToAttachment')
-          new = '''let modelsTimer = 0
-          const MODEL_RETRY_MS = [2000, 5000, 15000, 30000]
-          function useModels(ids, fallback) {
-            MODELS = ids
-            serverDefault = fallback || ''
-            if (!MODELS.includes(CURRENT_MODEL)) modelPicked = false
-            applyBase()
-            updatePickerTrigger()
-            if (!$('model-menu').hidden) renderPickerMenu(modelMenuFilter)
-          }
-          async function models(attempt) {
-            // кнопка «обновить» передаёт сюда событие клика, а не номер попытки
-            const n = typeof attempt === 'number' ? attempt : 0
-            clearTimeout(modelsTimer)
-            $('reload').classList.add('spin')
-            // /healthz нужен только для песочницы и модели по умолчанию: его сбой не должен прятать список
-            const health = await fetch('/healthz').then(r => r.ok ? r.json() : {}).catch(() => ({}))
-            if ('sandbox' in health) $('sbox').hidden = !health.sandbox
-            try {
-              const r = await fetch('/v1/models', { headers: auth() })
-              if (r.status === 401) { location.reload(); return }
-              if (!r.ok) throw new Error('HTTP ' + r.status)
-              const data = (await r.json()).data
-              MODEL_EFFORTS = Object.fromEntries(data.filter(m => Array.isArray(m.efforts)).map(m => [m.id, m.efforts]))
-              const ids = data.map(m => m.id)
-                .filter(id => (id.includes('/') || /^(gemini|gemma)/.test(id)) && !/tts|image|embed|live|audio|robotics|computer-use|whisper|moderation|rerank/.test(id))
-                .sort((a, b) => (b.startsWith('gemini') - a.startsWith('gemini')) || b.localeCompare(a, undefined, { numeric: true }))
-              if (!ids.length) throw new Error('пустой список')
-              store.set('models', JSON.stringify({ ids, efforts: MODEL_EFFORTS }))
-              useModels(ids, health.default_model)
-            } catch (error) {
-              console.warn('models:', error)
-              // прошлый удачный список этого устройства; выдуманную модель не подставляем
-              if (!MODELS.length) {
-                try {
-                  const saved = JSON.parse(store.get('models'))
-                  MODEL_EFFORTS = saved.efforts || {}
-                  useModels(saved.ids, health.default_model)
-                } catch { updatePickerTrigger() }
-              }
-              modelsTimer = setTimeout(models, MODEL_RETRY_MS[Math.min(n, MODEL_RETRY_MS.length - 1)], n + 1)
-            } finally { $('reload').classList.remove('spin') }
-          }
+          sub('assistant.py', 'async def github(client, tool, args, conf):\n', '''async def github_file(client, headers, repo, path, branch=""):
+              """(адрес, текст, sha) существующего текстового файла."""
+              url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
+              response = await client.get(url, headers=headers, params={"ref": branch} if branch else None)
+              data = response.json()
+              if response.status_code >= 400:
+                  raise ValueError(f"GitHub {response.status_code}: {data.get('message', '')}")
+              if not isinstance(data, dict) or data.get("encoding") != "base64":
+                  raise ValueError("Это не файл или он больше 1 МБ")
+              try:
+                  return url, base64.b64decode(data["content"]).decode("utf-8"), data["sha"]
+              except UnicodeDecodeError:
+                  raise ValueError("Файл не текстовый") from None
 
-          '''
-          if '\r\n' in s: new = new.replace('\n', '\r\n')
-          open('chat.html','w',encoding='utf-8',newline='').write(s[:a]+new+s[b:])
 
-          sub('chat.html', "  const main = mainModels(filtered)\n", "  if (!MODELS.length) return list.replaceChildren(el('div', { className: 'menu-section', textContent: 'Список ещё не загрузился, повторяю…' }))\n  const main = mainModels(filtered)\n")
+          def apply_edits(text, edits, append):
+              """Точечные замены и дописывание в конец. Любая ошибка отменяет всё."""
+              crlf = "\\r\\n" in text
 
-          sub('providers.py', 'LOADED = set()  # агрегаторы, чей /models уже прочитан\n', 'LOADED = set()  # агрегаторы, чей /models уже прочитан\nLAST = {}  # имя -> последний удачно полученный список моделей\n')
-          sub('providers.py', '        ids = ids or [str(m["id"]) for m in data]\n', '        ids = ids or [str(m["id"]) for m in data]\n        LAST[name] = ids\n')
-          sub('providers.py', '        print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")\n', '        print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")\n        ids = ids or LAST.get(name, [])\n')
+              def fit(part):
+                  return part.replace("\\r\\n", "\\n").replace("\\n", "\\r\\n") if crlf else part
+
+              if not isinstance(edits, list) or not (edits or append):
+                  raise ValueError("Нужны edits [{old, new}] или append")
+              for number, edit in enumerate(edits, 1):
+                  if not isinstance(edit, dict) or not isinstance(edit.get("old"), str) or not isinstance(edit.get("new"), str) or not edit["old"]:
+                      raise ValueError(f"Правка {number}: нужны строки old (не пустая) и new")
+                  old = fit(edit["old"])
+                  found = text.count(old)
+                  if found != 1:
+                      raise ValueError(f"Правка {number}: фрагмент old найден {found} раз, нужен ровно 1")
+                  text = text.replace(old, fit(edit["new"]))
+              return text + fit(append)
+
+
+          def file_slice(path, text, start):
+              """Кусок файла с нужной строки, который целиком влезает в ответ."""
+              lines = text.splitlines(keepends=True)
+              start = max(1, start)
+              part, size, end = [], 0, start - 1
+              for line in lines[start - 1:]:
+                  cost = len(json.dumps(line, ensure_ascii=False)) - 2
+                  if size + cost > LIMIT - 500:
+                      if not part:  # одна строка длиннее лимита
+                          part.append(line[:LIMIT // 2])
+                          end += 1
+                      break
+                  part.append(line)
+                  size += cost
+                  end += 1
+              result = {"path": path, "text": "".join(part), "start_line": start, "end_line": end, "total_lines": len(lines)}
+              if end < len(lines):
+                  result["next_start_line"] = end + 1
+              return result
+
+
+          async def github(client, tool, args, conf):
+          ''')
+          sub('assistant.py', '''    if tool == "github_save_file":
+                  repo = str(args.get("repo") or conf.get("repo") or "")
+                  if not re.fullmatch''', '''    if tool in ("github_save_file", "github_edit_file"):
+                  repo = str(args.get("repo") or conf.get("repo") or "")
+                  if not re.fullmatch''')
+          sub('assistant.py', '''        url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
+                  body = {"message": str(args.get("message") or f"update {path}"),
+                          "content": base64.b64encode(str(args.get("content") or "").encode()).decode()}
+                  old = await client.get(url, headers=headers)
+                  if old.status_code == 200:
+                      body["sha"] = old.json()["sha"]
+                  response''', '''        branch = str(args.get("branch") or "")
+                  body = {"message": str(args.get("message") or f"update {path}")}
+                  if tool == "github_edit_file":
+                      url, text, body["sha"] = await github_file(client, headers, repo, path, branch)
+                      content = apply_edits(text, args.get("edits") or [], str(args.get("append") or ""))
+                  else:
+                      url = f"https://api.github.com/repos/{repo}/contents/{quote(path.lstrip('/'))}"
+                      content = str(args.get("content") or "")
+                      old = await client.get(url, headers=headers, params={"ref": branch} if branch else None)
+                      if old.status_code == 200:
+                          body["sha"] = old.json()["sha"]
+                  if branch:
+                      body["branch"] = branch
+                  body["content"] = base64.b64encode(content.encode()).decode()
+                  response''')
+          sub('assistant.py', '''    if tool == "github_save_file":
+                  return {"saved"''', '''    if tool in ("github_save_file", "github_edit_file"):
+                  return {"saved"''')
+          sub('assistant.py', '''        return {"path": data.get("path"), "text": base64.b64decode(data["content"]).decode("utf-8", "replace")[:LIMIT]}
+          ''', '''        text = base64.b64decode(data["content"]).decode("utf-8", "replace")
+                  return file_slice(data.get("path"), text, int(args.get("start_line") or 1))
+          ''')
+          sub('assistant.py', '"github_save_file": github,\n', '"github_save_file": github,\n          "github_edit_file": github,\n')
+          sub('chat.html', "/repos/o/r/contents/file.', { path: S }, ['path']),", "/repos/o/r/contents/file. Large files come in parts: pass start_line = next_start_line to read on.', { path: S, start_line: { type: 'integer' } }, ['path']),")
+          sub('chat.html', "    render_get: tool('render',", """    github_edit_file: tool('github', 'Change part of an existing file without resending it (a commit). edits: exact old fragment (must occur once) replaced by new; append: text added to the end. Prefer this over github_save_file for existing files. The user confirms.', { repo: S, path: S, edits: { type: 'array', items: { type: 'object', properties: { old: S, new: S }, required: ['old', 'new'] } }, append: S, message: S, branch: S }, ['path'], a => `Изменить ${a.path} в ${a.repo || 'репозиторий по умолчанию'}${a.branch ? `, ветка ${a.branch}` : ''}?\\n\\n${(Array.isArray(a.edits) ? a.edits : []).map(e => `--- было\\n${e.old}\\n+++ стало\\n${e.new}`).join('\\n\\n')}${a.append ? `\\n\\n+++ дописать в конец\\n${a.append}` : ''}`),
+              render_get: tool('render',""")
+          sub('chat.html', "{ repo: S, path: S, content: S, message: S }, ['path', 'content'], a => `Закоммитить ${a.path} в ${a.repo || 'репозиторий по умолчанию'}?", "{ repo: S, path: S, content: S, message: S, branch: S }, ['path', 'content'], a => `Закоммитить ${a.path} в ${a.repo || 'репозиторий по умолчанию'}${a.branch ? `, ветка ${a.branch}` : ''}?")
+          sub('tests/test_assistant.py', '''    def test_send_url_must_be_google_script(self):''', '''    def test_apply_edits(self):
+                  self.assertEqual(assistant.apply_edits("a\\r\\nb\\r\\n", [{"old": "a\\nb", "new": "c\\nd"}], "e\\n"), "c\\r\\nd\\r\\ne\\r\\n")
+                  for edits in ([{"old": "x", "new": "y"}], [{"old": "a", "new": "y"}], [{"old": "", "new": "y"}], []):
+                      with self.assertRaises(ValueError):
+                          assistant.apply_edits("a a", edits, "")
+
+              def test_big_file_is_read_in_parts(self):
+                  text = "".join(f"line \\"{i}\\"\\n" for i in range(20000))
+                  got, start = "", 1
+                  while start:
+                      part = assistant.file_slice("f", text, start)
+                      self.assertEqual(assistant._trim_result(part), json.dumps(part, ensure_ascii=False))
+                      got, start = got + part["text"], part.get("next_start_line")
+                  self.assertEqual(got, text)
+
+              def test_edit_file_commits_with_sha(self):
+                  sent = []
+                  real = httpx.AsyncClient
+
+                  def handler(request):
+                      if request.method == "PUT":
+                          sent.append(json.loads(request.content))
+                          return httpx.Response(200, json={"content": {"html_url": "u"}})
+                      return httpx.Response(200, json={"encoding": "base64", "content": "b2xk", "sha": "s1"})
+
+                  assistant.httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(handler))
+                  try:
+                      asyncio.run(assistant.run_tool("github_edit_file", {"repo": "a/b", "path": "f", "append": "!"}, {"token": "t"}))
+                  finally:
+                      assistant.httpx.AsyncClient = real
+                  self.assertEqual((sent[0]["sha"], sent[0]["content"]), ("s1", "b2xkIQ=="))
+
+              def test_send_url_must_be_google_script(self):''')
           PY
-          python3 /tmp/fix.py
+          python3 /tmp/edit.py
           sha256sum -c <<'SUMS'
-          2ddb4936da89be64c9832423f3239dcc16bd419f6938c992e9bf7a99520c2362  chat.html
-          769bd251c40e37775fdee238b3e90cb628b2b5a66ee784129970f09e8c994700  providers.py
+          eace2cb677b19e477b2b06888fe175dde332449be330580242fef0cd6f50f500  assistant.py
+          817a66e08525970f0ee1f62d223b0c087406a4ccdbc32c3cb46bd8d1e38283f3  chat.html
+          8c64385bbcf6154c97e67657c11ebc0f651bff2a6c3eb19a285fccbf7cb7763c  tests/test_assistant.py
           SUMS
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
-          git commit -am "Список моделей: повторы и кэш при сбое загрузки"
+          git commit -am "Помощник: github_edit_file, чтение больших файлов по частям, ветки"
           git push
