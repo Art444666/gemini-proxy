@@ -2321,7 +2321,12 @@ function stopRun(chat) {
 function handleEvent(chat, ev) {
   if (!ev || typeof ev !== 'object') return
   if (ev.gateway_retry) {
-    if (liveRun && ev.gateway_retry.reset) Object.assign(liveRun, { content: '', reasoning: '', calls: [] })
+    if (liveRun && ev.gateway_retry.reset) {
+      // сервер передал оборванное начало: экран не мигает и не теряет текст
+      const p = ev.gateway_retry.prefix
+      Object.assign(liveRun, p ? { content: p.content || '', reasoning: p.reasoning || '', calls: p.calls || [] }
+                              : { content: '', reasoning: '', calls: [] })
+    }
     if (liveRun) liveRun.retry = { attempt: ev.gateway_retry.attempt, error: ev.gateway_retry.error, waitMs: ev.gateway_retry.wait_ms }
     if (chat === currentChat) paintLive()
     return
