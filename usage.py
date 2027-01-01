@@ -247,3 +247,14 @@ def set_chats(uid, count):
     if r["chats"] != count:
         r["chats"] = count
         save_soon()
+
+
+async def charge(uid, tokens: int):
+    """Служебная работа модели: пересказ истории и выжимка поиска."""
+    if not uid:
+        return
+    await load()
+    r = _record(uid)
+    r["start"] = r["start"] or time.time()
+    r["used"] += tokens
+    save_soon()
