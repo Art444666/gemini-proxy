@@ -20,7 +20,7 @@ MIN_TURNS = 5  # столько сообщений доступно даже с�
 HARD = 2  # ...но не дороже двух лимитов
 OUTPUT_WEIGHT = 3
 MAX_CUSTOM = 100_000_000
-DATA_URL = re.compile(r"data:[^;\"]+;base64,[A-Za-z0-9+/=]+")
+DATA_URL = re.compile(r"data:[^;\\\"]+;base64,[A-Za-z0-9+/=]+")
 DATA, LOCK = {}, asyncio.Lock()
 LOADED = False
 DIRTY = False
