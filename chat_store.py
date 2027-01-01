@@ -40,7 +40,7 @@ SEARCH_CHATS = 20               # по содержимому ищем толь�
 FLUSH_EVERY = 3.0
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 KEEP_FIELDS = ("tool_calls", "tool_call_id", "kind", "name", "cmd", "ms", "ok",
-               "sources", "files", "reasoningMs", "usage", "thought_signature", "compact")
+               "sources", "files", "reasoningMs", "usage", "thought_signature", "compact", "auto", "resume")
 
 STATE = {}     # uid -> {"index": ..., "chats": {id: {"messages": [...]}}, "loaded": set, "dirty": set, "lock": Lock}
 RUNNING = set()  # "uid:chat_id" — заполняет агент
