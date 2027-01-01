@@ -2141,6 +2141,128 @@ async function parseSSEStream(resp, onEvent, signal) {
   }
 }
 
+let eventCtrl = null
+
+function systemPrompt() {
+  return (SETTINGS.system?.trim() || DEFAULT_SYSTEM) + (STYLES[UI.style] || '') +
+    (window.voiceOn ? '\nСейчас голосовой разговор: отвечай коротко и разговорно, без разметки, списков и ссылок.' : '') +
+    (store.get('memory') ? '\nЧто ты знаешь о пользователе:\n' + store.get('memory') : '')
+}
+
+function stopRun(chat) {
+  if (!chat) return
+  api('POST', `/chats/${chat.id}/stop`, {}).catch(() => {})
+}
+
+function handleEvent(chat, ev) {
+  if (!ev || typeof ev !== 'object') return
+  if (ev.gateway_retry) {
+    if (liveRun) liveRun.retry = { attempt: ev.gateway_retry.attempt, error: ev.gateway_retry.error, waitMs: ev.gateway_retry.wait_ms }
+    if (chat === currentChat) paintLive()
+    return
+  }
+  if (ev.error) {
+    if (liveRun) liveRun.retry = { attempt: 0, error: String(ev.error.message || 'ошибка'), waitMs: 0 }
+    if (chat === currentChat) paintLive()
+    return
+  }
+  const delta = ev.choices?.[0]?.delta
+  if (delta) {
+    if (!liveRun) return
+    const rc = delta.reasoning_content ?? delta.reasoning ?? delta.thinking_content ?? delta.thinking
+    if (rc) liveRun.reasoning += rc
+    if (delta.narration) { liveRun.reasoning += (liveRun.reasoning ? '\n' : '') + liveRun.content; liveRun.content = '' }
+    if (delta.content) liveRun.content += delta.content
+    for (const t of delta.tool_calls || []) {
+      let call = t.id ? liveRun.calls.find(c => c.id === t.id) : liveRun.calls.find(c => c.index === t.index)
+      if (!call) { call = { id: t.id || 'call_' + Date.now() + liveRun.calls.length, index: t.index ?? liveRun.calls.length, type: 'function', function: { name: '', arguments: '' } }; liveRun.calls.push(call) }
+      if (t.function?.name) call.function.name = t.function.name
+      call.function.arguments += t.function?.arguments || ''
+    }
+    if (chat === currentChat) { paintLive(); scrollBottom() }
+    return
+  }
+  const a = ev.agent
+  if (!a) return
+  if (a.kind === 'msg') {
+    if (chat === currentChat) {
+      const bubble = document.getElementById('live-bubble')
+      if (bubble) bubble.remove()
+      msgMap.set(a.seq, a.message)
+      if (a.seq + 1 > msgTotal) msgTotal = a.seq + 1
+      liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+      const node = buildNode(a.seq)
+      if (node) $('log').append(node)
+      scrollBottom()
+      paintLive()
+    } else if (a.seq + 1 > (chat.count || 0)) chat.count = a.seq + 1
+  } else if (a.kind === 'confirm') {
+    sheet(a.text, ['Разрешить']).then(i => api('POST', `/chats/${chat.id}/confirm`, { id: a.id, allow: i === 0 }).catch(() => {}))
+  } else if (a.kind === 'done') {
+    chat.running = false
+    if (eventCtrl) { eventCtrl.abort(); eventCtrl = null }
+    if (chat === currentChat) {
+      liveRun = null
+      loadWindow(chat).then(() => {
+        render(); updateSendButton(chat); scrollBottom(true)
+        if (a.error) { const box = el('div', { className: 'm error' }); box.textContent = a.error; $('log').append(box); scrollBottom(true) }
+        else autoPreview(chat)
+      })
+    } else { chat.unread = true; notify(chat) }
+    refreshList()
+  }
+}
+
+async function attachEvents(chat) {
+  if (eventCtrl) eventCtrl.abort()
+  const ctrl = new AbortController()
+  eventCtrl = ctrl
+  if (chat === currentChat) liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+  let from = 0, tries = 0
+  while (!ctrl.signal.aborted) {
+    try {
+      const r = await fetch(`/chats/${chat.id}/events?from_=${from}`, { signal: ctrl.signal, headers: apiHeaders() })
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      await parseSSEStream(r, (data, eid, isDone) => {
+        if (typeof eid === 'number') from = Math.max(from, eid + 1)
+        if (!isDone) handleEvent(chat, data)
+      }, ctrl.signal)
+      if (ctrl.signal.aborted || !chat.running) return
+      tries++
+      if (tries > 5) return
+      await sleep(1500, ctrl.signal)
+    } catch (e) {
+      if (e.name === 'AbortError') return
+      tries++
+      if (tries > 5) return
+      try { await sleep(1500, ctrl.signal) } catch { return }
+    }
+  }
+}
+
+async function runAgent(chat, content) {
+  if (!chat || chat.running) return
+  const sandbox = !$('sbox').hidden && $('use').checked
+  const payload = {
+    model: CURRENT_MODEL, web: $('web').checked, sandbox, ltm: ltmOn(),
+    effort: effectiveEffort(), system: systemPrompt(),
+    temperature: SETTINGS.temperature, top_p: SETTINGS.top_p, max_tokens: SETTINGS.max_tokens,
+  }
+  chat.running = true
+  chat.unread = false
+  updateSendButton(chat); renderList()
+  liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+  if (chat === currentChat) paintLive()
+  try {
+    await api('POST', `/chats/${chat.id}/run`, { ...payload, content })
+  } catch (e) {
+    chat.running = false; updateSendButton(chat); renderList()
+    if (chat === currentChat) { const box = el('div', { className: 'm error' }); box.textContent = e.message; $('log').append(box); scrollBottom(true) }
+    return
+  }
+  attachEvents(chat)
+}
+
 async function ask(chat, sandbox, ctrl, streamId, from_) {
   ctrl.signal.addEventListener('abort', () => fetch(`/stream/cancel/${encodeURIComponent(streamId)}`, { method: 'POST', headers: auth() }).catch(() => {}), { once: true })
   let answer = '', reasoning = '', error = '', usage = null, lastId = from_ - 1
@@ -2430,7 +2552,7 @@ async function notify(chat) {
 async function send() {
   const chat = currentChat
   if (!chat) return
-  if (chat.running) { if (chat.ctrl) chat.ctrl.abort(); return }
+  if (chat.running) { stopRun(chat); return }
   if (busy) return
   const text = expandCommand($('text').value.trim())
   const attachments = currentAttachments.slice()
@@ -2448,13 +2570,10 @@ async function send() {
     }
   } finally { busy = false }
 
-  if (!chat.messages.length) chat.title = (text || attachments[0].label || 'Чат').slice(0, 40)
-  chat.messages.push({ role: 'user', content })
   $('text').value = ''
   currentAttachments = []
   renderChips()
-  save(); renderList(); render()
-  reply(chat)
+  runAgent(chat, content)
 }
 
 let slashActive = false, slashFilter = '', slashIndex = 0
@@ -2480,22 +2599,18 @@ function handleSlash(text) {
   const arg = rest.join(' ')
   switch (cmd) {
     case 'compact': case 'компакт': compactChat(currentChat, arg); return true
-    case 'clear': if (currentChat) { currentChat.messages = []; save(); render(); renderList() } return true
+    case 'clear': mutate('clear'); return true
     case 'model': if (arg) { const m = MODELS.find(x => x.toLowerCase().includes(arg.toLowerCase())); if (m) { CURRENT_MODEL = m; modelPicked = true; updatePickerTrigger() } } else openPicker(); return true
     case 'think': { const v = EFFORT_ARGS[(arg || '').toLowerCase()]; if (arg && v !== undefined) setReasoning(v) } return true
     case 'system': SETTINGS.system = arg; saveSettings(); return true
     case 'temp': { const v = parseFloat(arg); if (!isNaN(v) && v >= 0 && v <= 2) { SETTINGS.temperature = v; saveSettings() } return true }
-    case 'fork': if (currentChat) {
-      const fork = { id: uid(), title: currentChat.title + ' (форк)', messages: currentChat.messages.map(serializeMessage), running: false, ctrl: null, live: null, unread: false }
-      chats = [fork, ...chats]; save(); open(fork)
-    } return true
+    case 'fork': if (currentChat) mutate('fork').then(r => { if (r?.meta) { chats = [r.meta, ...chats]; open(r.meta) } }); return true
     case 'export': exportChat('md'); return true
-    case 'stop': if (currentChat?.ctrl) currentChat.ctrl.abort(); return true
+    case 'stop': stopRun(currentChat); return true
     case 'retry': if (currentChat && !currentChat.running) {
-      const msgs = currentChat.messages
-      if (msgs[msgs.length - 1]?.compact) return true
-      while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop()
-      if (msgs.length) { save(); render(); reply(currentChat) }
+      const last = msgMap.get(msgTotal - 1)
+      if (last?.compact) return true
+      mutate('retry').then(r => r && runAgent(currentChat))
     } return true
   }
   return false
