@@ -1463,6 +1463,7 @@ function buildNode(seq) {
   let node = null
   try {
     if (m.compact) node = renderCompact(m, seq)
+    else if (m.resume) node = renderResumeNote(m, seq)
     else if (m.role === 'tool') {
       const card = output(m)
       if (m.files?.length) {
@@ -2715,10 +2716,20 @@ async function compactChat(chat, focus) {
 
 function renderCompact(m, idx) {
   const box = el('details', { className: 'm compact-note' })
-  const head = el('summary', { textContent: 'История сжата — модель видит сводку вместо сообщений выше' })
+  const head = el('summary', { textContent: m.auto
+    ? 'История сжата автоматически — модель видит эту сводку вместо старых сообщений'
+    : 'История сжата — модель видит сводку вместо сообщений выше' })
   const body = el('div', { textContent: m.content.replace(/^\[[^\]]*\]\n/, '') })
   const undo = el('button', { className: 'ui-btn', textContent: 'Отменить сжатие', onclick: () => deleteMessage(idx) })
   box.append(head, body, undo)
+  return box
+}
+
+function renderResumeNote(m, idx) {
+  const box = el('details', { className: 'm compact-note' })
+  const head = el('summary', { textContent: 'Сервер перезапустился — продолжаю прерванную задачу' })
+  const body = el('div', { textContent: m.content.replace(/^\[[^\]]*\]\n/, '') })
+  box.append(head, body)
   return box
 }
 
