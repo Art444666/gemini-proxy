@@ -1595,7 +1595,9 @@ function scrollBottom(force = false) {
 
 function deleteMessage(idx) {
   if (!currentChat || currentChat.running) return
-  currentChat.messages.splice(idx, 1)
+  // результаты инструментов без своего вызова ломают следующий запрос
+  const ids = new Set((currentChat.messages[idx]?.tool_calls || []).map(c => c.id))
+  currentChat.messages = currentChat.messages.filter((m, i) => i !== idx && !(m.role === 'tool' && ids.has(m.tool_call_id)))
   save(); render(); renderList()
 }
 
