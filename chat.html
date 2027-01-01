@@ -819,6 +819,18 @@ aside>.x-btn{display:none}
 
 </section>
 <section data-p="chat" hidden>
+  <div class="setting-row">
+    <label class="check"><input type="checkbox" id="u-retry"> Повторять запрос при любой ошибке, пока не нажму «Стоп»</label>
+  </div>
+  <div class="setting-row">
+    <label>Авто-подтверждение действий</label>
+    <label class="check"><input type="checkbox" data-auto="github"> GitHub (коммиты, issues)</label>
+    <label class="check"><input type="checkbox" data-auto="render"> Render (деплой, перезапуск, переменные)</label>
+    <label class="check"><input type="checkbox" data-auto="mail"> Отправка писем</label>
+    <label class="check"><input type="checkbox" data-auto="telegram"> Telegram-бот</label>
+    <label class="check"><input type="checkbox" data-auto="tguser"> Мой Telegram (отправка, удаление, выход из чатов)</label>
+    <div class="setting-help">Включённое выполняется без вопроса. Осторожно: текст с сайта или из письма может подсунуть ИИ чужую команду.</div>
+  </div>
   <div class="setting-row"><label for="u-style">Стиль ответа</label><select id="u-style"><option value="">Обычный</option><option value="short">Кратко</option><option value="teacher">Учитель</option><option value="coder">Программист</option><option value="unity">Unity-разработчик</option></select></div>
   <div class="setting-row">
     <label for="s-system">Системный промпт</label>
@@ -933,6 +945,15 @@ const withIcon = (node, name, ...rest) => { node.replaceChildren(ico(name), ...r
 const paintRange = r => r.style.setProperty('--val', (r.value - (r.min || 0)) / ((r.max || 100) - (r.min || 0)) * 100 + '%')
 const paintRanges = () => document.querySelectorAll('input[type=range]').forEach(paintRange)
 document.addEventListener('input', e => { if (e.target.type === 'range') paintRange(e.target) })
+
+// повтор при ошибках (по умолчанию включён) и авто-подтверждение (по умолчанию выключено)
+const autoOk = () => (store.get('autoOk') || '').split(',').filter(Boolean)
+$('u-retry').checked = store.get('retry') !== 'off'
+$('u-retry').onchange = e => store.set('retry', e.target.checked ? 'on' : 'off')
+document.querySelectorAll('[data-auto]').forEach(box => {
+  box.checked = autoOk().includes(box.dataset.auto)
+  box.onchange = () => store.set('autoOk', [...document.querySelectorAll('[data-auto]:checked')].map(b => b.dataset.auto).join(','))
+})
 new ResizeObserver(() => document.documentElement.style.setProperty('--head', document.querySelector('header.topbar').offsetHeight + 'px')).observe(document.querySelector('header.topbar'))
 const mcpTokens = () => { try { return JSON.parse(store.get('mcp-auth')) || {} } catch { return {} } }
 const tokenTimes = () => { try { return JSON.parse(store.get('mcp-auth-t')) || {} } catch { return {} } }
@@ -2183,6 +2204,7 @@ function stopRun(chat) {
 function handleEvent(chat, ev) {
   if (!ev || typeof ev !== 'object') return
   if (ev.gateway_retry) {
+    if (liveRun && ev.gateway_retry.reset) Object.assign(liveRun, { content: '', reasoning: '', calls: [] })
     if (liveRun) liveRun.retry = { attempt: ev.gateway_retry.attempt, error: ev.gateway_retry.error, waitMs: ev.gateway_retry.wait_ms }
     if (chat === currentChat) paintLive()
     return
@@ -2195,6 +2217,7 @@ function handleEvent(chat, ev) {
   const delta = ev.choices?.[0]?.delta
   if (delta) {
     if (!liveRun) return
+    liveRun.retry = null
     const rc = delta.reasoning_content ?? delta.reasoning ?? delta.thinking_content ?? delta.thinking
     if (rc) liveRun.reasoning += rc
     if (delta.narration) { liveRun.reasoning += (liveRun.reasoning ? '\n' : '') + liveRun.content; liveRun.content = '' }
@@ -2277,6 +2300,7 @@ async function runAgent(chat, content) {
   const payload = {
     model: CURRENT_MODEL, web: $('web').checked, sandbox, ltm: ltmOn(),
     effort: effectiveEffort(), system: systemPrompt(),
+    retry: store.get('retry') !== 'off', auto_ok: autoOk(),
     temperature: SETTINGS.temperature, top_p: SETTINGS.top_p, max_tokens: SETTINGS.max_tokens,
   }
   chat.running = true
