@@ -177,6 +177,8 @@ async def lifespan(app: FastAPI):
         lambda text: summarize_history(SEARCH_MODEL, text, websearch.PROMPT)))
     chat_store.start_flusher()
     agent.start_janitor()
+    if agent.AUTO_RESUME:
+        asyncio.create_task(agent.resume_runs())  # прерванные рестартом задачи продолжаются сами
     yield
     check.cancel()
     agent.stop_janitor()
@@ -1068,7 +1070,7 @@ async def summarize_history(model: str, text: str, prompt: str = compact.PROMPT,
     payload = {"model": model, "messages": [{"role": "system", "content": prompt},
                                             {"role": "user", "content": text}]}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=20.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0)) as client:
             for key in gemini_pool.order()[:3]:
                 resp = await client.post(f"{GEMINI_BASE}/chat/completions", json=payload,
                                          headers=upstream_headers(key))
