@@ -325,6 +325,15 @@ async def set_error(uid, cid, error: str):
         _dirty(uid, "index")
 
 
+async def set_model(uid, cid, model: str):
+    """Последняя модель, ответившая в чате: на ней продолжаем после перезапуска сервера."""
+    index = await load_index(uid)
+    meta = index["chats"].get(cid)
+    if meta is not None and meta.get("model") != model:
+        meta["model"] = model
+        _dirty(uid, "index")
+
+
 async def meta_of(uid, cid) -> dict:
     index = await load_index(uid)
     meta = index["chats"].get(cid)

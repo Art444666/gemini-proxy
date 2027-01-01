@@ -794,6 +794,11 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
     # полный ответ = оборванный кусок прошлой попытки + продолжение модели
     answer, reasoning, calls = glue_scrap(glue, answer, reasoning, calls)
     failed = bool(err) and not answer and not calls
+    if not err and (answer or calls):
+        try:
+            await chat_store.set_model(uid, run["chat_id"], model if external else st.get("model") or primary)
+        except Exception:
+            pass
     # ретрай: частичный ответ не выбрасываем — модель допишет с места обрыва
     if err and (answer or calls) and not run["cancel"].is_set():
         turn_with_retry.scraps = getattr(turn_with_retry, "scraps", None) or {}
@@ -1183,6 +1188,14 @@ async def shutdown():
         await asyncio.wait(tasks, timeout=8)
 
 
+def resume_model(uid, meta):
+    """Модель для продолжения после рестарта: последняя рабочая в чате, иначе дешёвая по умолчанию."""
+    model = str((meta or {}).get("model") or "")
+    if model and (not models_policy.limited(uid) or models_policy.allowed(model)):
+        return model
+    return models_policy.FREE_DEFAULT
+
+
 async def resume_runs():
     """После перезапуска сервера: чаты, чья работа оборвалась рестартом, продолжаются сами."""
     if not AUTO_RESUME:
@@ -1204,7 +1217,7 @@ async def resume_runs():
             if "перезапустился" not in err or f"{uid}:{cid}" in chat_store.RUNNING:
                 continue
             try:
-                run = start(uid, cid, {"model": "", "retry": True, "auto_ok": True}, None)
+                run = start(uid, cid, {"model": resume_model(uid, meta), "retry": True, "auto_ok": True}, None)
                 run["resumed"] = True
                 print(f"[resume] продолжаю чат {cid} ({uid})", flush=True)
             except Exception as exc:

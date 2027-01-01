@@ -907,6 +907,7 @@ async def consume_compat(stream_id: str, body: dict, candidates):
                                 emit_error(st, f"{resp.status_code}: {extract_error(text, resp.status_code)}")
                                 return
                             all_404 = False
+                            st["model"] = candidate  # какая модель реально ответила (могла быть запасная)
                             session_cache.remember(st.get("session"), key)
                             buf = ""
                             decoder = codecs.getincrementaldecoder("utf-8")("ignore")
