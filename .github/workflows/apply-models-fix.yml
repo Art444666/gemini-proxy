@@ -1,0 +1,84 @@
+name: apply-models-fix
+on:
+  push:
+    branches: [master]
+    paths: [.github/workflows/apply-models-fix.yml]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cat > /tmp/fix.py <<'PY'
+          def sub(f, old, new):
+              s = open(f, encoding='utf-8', newline='').read()
+              assert s.count(old) == 1, (f, old, s.count(old))
+              open(f, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
+
+          s = open('chat.html', encoding='utf-8', newline='').read()
+          a = s.index('async function models() {'); b = s.index('async function fileToAttachment')
+          new = '''let modelsTimer = 0
+          const MODEL_RETRY_MS = [2000, 5000, 15000, 30000]
+          function useModels(ids, fallback) {
+            MODELS = ids
+            serverDefault = fallback || ''
+            if (!MODELS.includes(CURRENT_MODEL)) modelPicked = false
+            applyBase()
+            updatePickerTrigger()
+            if (!$('model-menu').hidden) renderPickerMenu(modelMenuFilter)
+          }
+          async function models(attempt) {
+            // кнопка «обновить» передаёт сюда событие клика, а не номер попытки
+            const n = typeof attempt === 'number' ? attempt : 0
+            clearTimeout(modelsTimer)
+            $('reload').classList.add('spin')
+            // /healthz нужен только для песочницы и модели по умолчанию: его сбой не должен прятать список
+            const health = await fetch('/healthz').then(r => r.ok ? r.json() : {}).catch(() => ({}))
+            if ('sandbox' in health) $('sbox').hidden = !health.sandbox
+            try {
+              const r = await fetch('/v1/models', { headers: auth() })
+              if (r.status === 401) { location.reload(); return }
+              if (!r.ok) throw new Error('HTTP ' + r.status)
+              const data = (await r.json()).data
+              MODEL_EFFORTS = Object.fromEntries(data.filter(m => Array.isArray(m.efforts)).map(m => [m.id, m.efforts]))
+              const ids = data.map(m => m.id)
+                .filter(id => (id.includes('/') || /^(gemini|gemma)/.test(id)) && !/tts|image|embed|live|audio|robotics|computer-use|whisper|moderation|rerank/.test(id))
+                .sort((a, b) => (b.startsWith('gemini') - a.startsWith('gemini')) || b.localeCompare(a, undefined, { numeric: true }))
+              if (!ids.length) throw new Error('пустой список')
+              store.set('models', JSON.stringify({ ids, efforts: MODEL_EFFORTS }))
+              useModels(ids, health.default_model)
+            } catch (error) {
+              console.warn('models:', error)
+              // прошлый удачный список этого устройства; выдуманную модель не подставляем
+              if (!MODELS.length) {
+                try {
+                  const saved = JSON.parse(store.get('models'))
+                  MODEL_EFFORTS = saved.efforts || {}
+                  useModels(saved.ids, health.default_model)
+                } catch { updatePickerTrigger() }
+              }
+              modelsTimer = setTimeout(models, MODEL_RETRY_MS[Math.min(n, MODEL_RETRY_MS.length - 1)], n + 1)
+            } finally { $('reload').classList.remove('spin') }
+          }
+
+          '''
+          if '\r\n' in s: new = new.replace('\n', '\r\n')
+          open('chat.html','w',encoding='utf-8',newline='').write(s[:a]+new+s[b:])
+
+          sub('chat.html', "  const main = mainModels(filtered)\n", "  if (!MODELS.length) return list.replaceChildren(el('div', { className: 'menu-section', textContent: 'Список ещё не загрузился, повторяю…' }))\n  const main = mainModels(filtered)\n")
+
+          sub('providers.py', 'LOADED = set()  # агрегаторы, чей /models уже прочитан\n', 'LOADED = set()  # агрегаторы, чей /models уже прочитан\nLAST = {}  # имя -> последний удачно полученный список моделей\n')
+          sub('providers.py', '        ids = ids or [str(m["id"]) for m in data]\n', '        ids = ids or [str(m["id"]) for m in data]\n        LAST[name] = ids\n')
+          sub('providers.py', '        print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")\n', '        print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")\n        ids = ids or LAST.get(name, [])\n')
+          PY
+          python3 /tmp/fix.py
+          sha256sum -c <<'SUMS'
+          2ddb4936da89be64c9832423f3239dcc16bd419f6938c992e9bf7a99520c2362  chat.html
+          769bd251c40e37775fdee238b3e90cb628b2b5a66ee784129970f09e8c994700  providers.py
+          SUMS
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git commit -am "Список моделей: повторы и кэш при сбое загрузки"
+          git push
