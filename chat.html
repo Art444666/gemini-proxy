@@ -378,6 +378,8 @@ button{touch-action:manipulation;transition:background .15s,border-color .15s,co
 button:active{transform:scale(.92)}
 .hero,.palette-items>*,#model-menu:not([hidden]),.chip{animation:rise .28s cubic-bezier(.2,.8,.2,1)}
 details[open]>:not(summary){animation:rise .22s ease-out}
+.live details[open]>.reasoning-body,.m[data-still] details[open]>:not(summary){animation:none}
+.reasoning-body .fresh{animation:fadeIn .6s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes sheetUp{from{transform:translateY(100%)}}
 /* центрирование пустого экрана живёт в базовых стилях выше */
@@ -1374,12 +1376,12 @@ function showError(text) {
   const box = el('div', { className: 'm error' })
   box.textContent = text
   $('log').append(box)
-  scrollBottom(true)
+  scrollBottom()
 }
 
-async function loadWindow(chat) {
+async function loadWindow(chat, limit = PAGE_SIZE) {
   try {
-    const data = await api('GET', `/chats/${chat.id}/messages?limit=${PAGE_SIZE}`)
+    const data = await api('GET', `/chats/${chat.id}/messages?limit=${limit}`)
     if (chat !== currentChat) return
     msgMap.clear()
     msgTotal = data.total
@@ -1523,8 +1525,28 @@ $('log').addEventListener('scroll', () => {
   windowRaf = requestAnimationFrame(() => { windowRaf = 0; refreshWindow() })
 }, { passive: true })
 
+let renderedChat = null
+
 function render() {
   const log = $('log')
+  const same = renderedChat === currentChat
+  const follow = !same || stickState(log).on
+  renderedChat = currentChat
+  // что было открыто и где стоял экран до перерисовки
+  const opened = new Map(), liveThink = same ? thinkingState(document.getElementById('live-bubble')) : null
+  let anchor = null
+  if (same) {
+    const top = log.getBoundingClientRect().top
+    for (const node of log.children) {
+      const seq = node.dataset.seq
+      if (seq === undefined) continue
+      const r = node.getBoundingClientRect()
+      if (!anchor && r.bottom > top) anchor = { seq, offset: r.top - top }
+      const dets = [...node.querySelectorAll('details')].map(d => d.open)
+      if (dets.some(Boolean)) opened.set(seq, { dets, think: thinkingState(node) })
+    }
+  }
+  const oldTop = log.scrollTop
   log.replaceChildren()
   const empty = !currentChat || (!msgTotal && !liveRun)
   document.querySelector('.app').classList.toggle('empty', empty)
@@ -1534,12 +1556,27 @@ function render() {
     const node = buildNode(seq)
     if (node) frag.append(node)
   }
+  if (same) for (const node of frag.children) node.dataset.still = '1'
   log.append(frag)
+  for (const [seq, was] of opened) {
+    const node = log.querySelector(`[data-seq="${seq}"]`)
+    if (!node) continue
+    node.querySelectorAll('details').forEach((d, i) => { d.open = !!was.dets[i] })
+    restoreThinking(node, was.think)
+  }
+  if (liveThink && (liveThink.reading || !follow)) {
+    const last = [...log.querySelectorAll('.m.assistant[data-seq]')].pop()
+    if (last && !opened.has(last.dataset.seq)) restoreThinking(last, liveThink)
+  }
   if (liveRun) paintLive()
   const tail = msgMap.get(msgTotal - 1)
   if (!currentChat?.running && tail?.role === 'assistant' && tail.content) log.append(followUps())
   if (!log.children.length) showEmptyTitle(log)
-  scrollBottom(true)
+  if (follow) scrollBottom(true)
+  else {
+    const node = anchor && log.querySelector(`[data-seq="${anchor.seq}"]`)
+    log.scrollTop = node ? log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top - anchor.offset : oldTop
+  }
   requestAnimationFrame(refreshWindow)
 }
 
@@ -1664,6 +1701,63 @@ function formatSize(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB'
 }
 
+// Прилипание к низу: выключается, когда пользователь листает вверх, включается у нижнего края.
+// Сжатие содержимого (браузер сам подрезает scrollTop) состояние не меняет.
+function stickState(node) {
+  if (node._stick) return node._stick
+  const st = node._stick = { on: true, top: node.scrollTop }
+  node.addEventListener('scroll', () => {
+    const top = node.scrollTop, gap = node.scrollHeight - top - node.clientHeight
+    if (top < st.top && gap > 1) st.on = false
+    else if (top > st.top && gap < 40) st.on = true
+    st.top = top
+  }, { passive: true })
+  return st
+}
+
+function scrollBottom(force = false) {
+  const lg = $('log'), st = stickState(lg)
+  if (force) st.on = true
+  if (st.on) lg.scrollTop = lg.scrollHeight
+}
+
+// новый кусок размышлений появляется плавно, старые куски склеиваются в один текстовый узел
+function streamText(node, text) {
+  const shown = node._text || ''
+  if (text === shown) return
+  if (!shown || !text.startsWith(shown)) node.replaceChildren(document.createTextNode(text))
+  else {
+    node.append(el('span', { className: 'fresh', textContent: text.slice(shown.length) }))
+    while (node.childNodes.length > 24) {
+      node.firstChild.appendData(node.childNodes[1].textContent)
+      node.childNodes[1].remove()
+    }
+  }
+  node._text = text
+}
+
+// блок, который пользователь читает, не должен захлопнуться при замене живого ответа на сохранённый
+function thinkingState(root) {
+  const det = root?.querySelector('details.thinking')
+  if (!det) return null
+  const rb = det.querySelector('.reasoning-body')
+  return { open: det.open, top: rb.scrollTop, reading: !stickState(rb).on }
+}
+
+function restoreThinking(root, state) {
+  const det = root?.querySelector('details.thinking')
+  if (!det || !state?.open) return
+  det.open = true
+  det.querySelector('.reasoning-body').scrollTop = state.top
+}
+
+function makeDots(tag) {
+  const dots = el(tag, { className: 'dots' })
+  dots.innerHTML = '<span></span><span></span><span></span>'
+  dots.dataset.dots = curDots()
+  return dots
+}
+
 function paintLive() {
   const chat = currentChat
   const live = liveRun
@@ -1671,74 +1765,83 @@ function paintLive() {
   let box = document.getElementById('live-bubble')
   if (!box) {
     box = el('div', { id: 'live-bubble', className: 'm assistant live' })
+    const body = el('div', { className: 'body' })
+    box.slots = {}
+    for (const name of ['retry', 'think', 'wait', 'calls', 'text']) body.append(box.slots[name] = el('div'))
+    box.append(body)
     $('log').append(box)
     // пошёл ответ — гасим «пустой» экран, чтобы крутилка не висела в центре
     document.querySelector('.app')?.classList.remove('empty')
     $('log').querySelector('.hero')?.remove()
   }
+  const slots = box.slots
   box.classList.toggle('wait', !live.content && !live.reasoning && !live.calls?.length && !live.retry)
-  box.innerHTML = ''
-  const body = el('div', { className: 'body' })
-  box.append(body)
   const dur = ((Date.now() - live.started) / 1000).toFixed(1)
 
-  if (live.retry) {
-    const banner = el('div', { className: 'retry-banner' })
-    const sp = el('span', { className: 'spinner' })
-    const txt = el('span', { className: 'text', textContent: `${live.retry.error} — повтор через ${Math.ceil(live.retry.waitMs / 1000)} с (попытка ${live.retry.attempt})` })
-    const cancel = el('button', { textContent: 'Отменить', onclick: () => stopRun(chat) })
-    banner.append(sp, txt, cancel)
-    body.append(banner)
-  }
-
-  if (live.reasoning) {
-    const det = el('details', { className: 'thinking' })
-    det.open = true
-    const sum = el('summary')
-    if (live.content) sum.append(ico('brain'), `Думал ${dur} с`)
-    else {
-      const dots = el('span', { className: 'dots' })
-      dots.innerHTML = '<span></span><span></span><span></span>'
-      dots.dataset.dots = curDots()
-      sum.append(ico('brain'), 'Размышляет', dots, ` ${dur} с · ${live.reasoning.length} симв.`)
+  const retryText = live.retry ? `${live.retry.error} — повтор через ${Math.ceil(live.retry.waitMs / 1000)} с (попытка ${live.retry.attempt})` : ''
+  if (slots.retry._key !== retryText) {
+    slots.retry._key = retryText
+    slots.retry.replaceChildren()
+    if (retryText) {
+      const banner = el('div', { className: 'retry-banner' })
+      banner.append(el('span', { className: 'spinner' }), el('span', { className: 'text', textContent: retryText }),
+        el('button', { textContent: 'Отменить', onclick: () => stopRun(chat) }))
+      slots.retry.append(banner)
     }
-    const rb = el('div', { className: 'reasoning-body', textContent: live.reasoning })
-    det.append(sum, rb)
-    body.append(det)
-    queueMicrotask(() => { rb.scrollTop = rb.scrollHeight })
-  } else if (!live.content && !live.calls?.length && !live.retry) {
-    const dots = el('div', { className: 'dots' })
-    dots.innerHTML = '<span></span><span></span><span></span>'
-    dots.dataset.dots = curDots()
-    body.append(dots)
   }
 
-  if (live.calls?.length) {
-    for (const c of live.calls) {
+  if (!live.reasoning) slots.think.replaceChildren()
+  else {
+    let det = slots.think.firstChild
+    if (!det) {
+      det = el('details', { className: 'thinking', open: true })
+      det.append(el('summary'), el('div', { className: 'reasoning-body' }))
+      slots.think.append(det)
+    }
+    const [sum, rb] = det.children
+    const mode = live.content ? 'done' : 'run'
+    if (sum._mode !== mode) {
+      sum._mode = mode
+      sum._label = el('span')
+      if (mode === 'done') { sum._done = dur; sum.replaceChildren(ico('brain'), sum._label) }
+      else sum.replaceChildren(ico('brain'), 'Размышляет', makeDots('span'), sum._label)
+    }
+    sum._label.textContent = mode === 'done' ? `Думал ${sum._done} с` : ` ${dur} с · ${live.reasoning.length} симв.`
+    const st = stickState(rb)
+    streamText(rb, live.reasoning)
+    if (st.on) rb.scrollTop = rb.scrollHeight
+  }
+
+  const waiting = !live.reasoning && !live.content && !live.calls?.length && !live.retry
+  if (!waiting) slots.wait.replaceChildren()
+  else if (!slots.wait.firstChild) slots.wait.append(makeDots('div'))
+
+  const previews = (live.calls || []).map(c => {
+    let arg = ''
+    try {
+      const args = JSON.parse(c.function?.arguments || '{}')
+      arg = (args.command || args.query || args.code || '').slice(0, 70)
+    } catch {}
+    return `${c.function?.name || '…'}(${arg || '…'})`
+  })
+  const callsKey = JSON.stringify(previews)
+  if (slots.calls._key !== callsKey) {
+    slots.calls._key = callsKey
+    slots.calls.replaceChildren(...previews.map(text => {
       const p = el('div', { className: 'tool-call-preview' })
-      p.append(el('span', { className: 'dot' }))
-      let argPreview = ''
-      try {
-        const args = JSON.parse(c.function?.arguments || '{}')
-        argPreview = (args.command || args.query || args.code || '').slice(0, 70)
-      } catch {}
-      p.append(el('span', { textContent: `${c.function?.name || '…'}(${argPreview || '…'})` }))
-      body.append(p)
-    }
+      p.append(el('span', { className: 'dot' }), el('span', { textContent: text }))
+      return p
+    }))
   }
 
-  if (live.content) {
-    const c = el('div', { className: 'content' })
+  if (!live.content) { slots.text.replaceChildren(); slots.text._key = '' }
+  else if (slots.text._key !== live.content) {
+    slots.text._key = live.content
+    let c = slots.text.firstChild
+    if (!c) slots.text.append(c = el('div', { className: 'content' }))
     paintBasic(c, 'assistant', live.content)
-    body.append(c)
   }
   scrollBottom()
-}
-
-function scrollBottom(force = false) {
-  const lg = $('log')
-  const atBottom = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 80
-  if (force || atBottom) lg.scrollTop = lg.scrollHeight
 }
 
 async function mutate(op, extra = {}, after) {
@@ -2250,6 +2353,7 @@ function handleEvent(chat, ev) {
   if (a.kind === 'msg') {
     if (chat === currentChat) {
       const bubble = document.getElementById('live-bubble')
+      const think = thinkingState(bubble)
       if (bubble) bubble.remove()
       const existed = msgMap.has(a.seq)
       msgMap.set(a.seq, a.message)
@@ -2257,7 +2361,11 @@ function handleEvent(chat, ev) {
       liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
       if (existed) { const old = $('log').querySelector(`[data-seq="${a.seq}"]`); if (old) old.remove() }
       const node = buildNode(a.seq)
-      if (node) $('log').append(node)
+      if (node) {
+        if (bubble) node.dataset.still = '1'
+        $('log').append(node)
+        if (think && (think.reading || !stickState($('log')).on)) restoreThinking(node, think)
+      }
       scrollBottom()
       paintLive()
     } else if (a.seq + 1 > (chat.count || 0)) chat.count = a.seq + 1
@@ -2274,8 +2382,11 @@ function finishRun(chat, error) {
   chat.running = false
   if (chat === currentChat) {
     liveRun = null
-    loadWindow(chat).then(() => {
-      render(); updateSendButton(chat); scrollBottom(true)
+    // если пользователь листал вверх, грузим и те старые сообщения, что у него уже открыты
+    const limit = stickState($('log')).on ? PAGE_SIZE : Math.max(PAGE_SIZE, msgTotal - winFrom + 10)
+    loadWindow(chat, limit).then(() => {
+      if (chat !== currentChat) return
+      render(); updateSendButton(chat)
       if (error) showError(error)
     })
   } else { chat.unread = true; notify(chat) }
@@ -3632,7 +3743,7 @@ setInterval(() => { if (!document.hidden) refreshList() }, 20000)
   down.append(ico('arrow-down'))
   document.querySelector('footer.composer').append(down)
   const check = () => { down.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 200 }
-  down.onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' })
+  down.onclick = () => (stickState(log).on = true, log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' }))
   log.addEventListener('scroll', check, { passive: true })
 
   let chat = currentChat, count = log.children.length
@@ -3641,7 +3752,7 @@ setInterval(() => { if (!document.hidden) refreshList() }, 20000)
   new MutationObserver(() => {
     if (!calm.matches) {
       if (chat !== currentChat) log.animate([{ opacity: 0 }, { opacity: 1 }], 220)
-      else [...log.children].slice(count).forEach(n => n.animate(enter, { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }))
+      else [...log.children].slice(count).filter(n => !n.dataset.still).forEach(n => n.animate(enter, { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' }))
     }
     chat = currentChat
     count = log.children.length
