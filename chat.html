@@ -1550,7 +1550,7 @@ const FILE_KINDS = { md: 'Документ', txt: 'Текст', pdf: 'PDF', docx
 
 // текст файла из send_file лежит в аргументах вызова: второй копии в истории нет
 function sentText(m) {
-  for (const msg of currentChat?.messages || []) {
+  for (const msg of msgMap.values()) {
     const call = msg.tool_calls?.find(c => c.id === m.tool_call_id)
     if (call) try { return JSON.parse(call.function.arguments).content } catch {}
   }
@@ -2191,9 +2191,11 @@ function handleEvent(chat, ev) {
     if (chat === currentChat) {
       const bubble = document.getElementById('live-bubble')
       if (bubble) bubble.remove()
+      const existed = msgMap.has(a.seq)
       msgMap.set(a.seq, a.message)
       if (a.seq + 1 > msgTotal) msgTotal = a.seq + 1
       liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+      if (existed) { const old = $('log').querySelector(`[data-seq="${a.seq}"]`); if (old) old.remove() }
       const node = buildNode(a.seq)
       if (node) $('log').append(node)
       scrollBottom()
@@ -2202,25 +2204,29 @@ function handleEvent(chat, ev) {
   } else if (a.kind === 'confirm') {
     sheet(a.text, ['Разрешить']).then(i => api('POST', `/chats/${chat.id}/confirm`, { id: a.id, allow: i === 0 }).catch(() => {}))
   } else if (a.kind === 'done') {
-    chat.running = false
     if (eventCtrl) { eventCtrl.abort(); eventCtrl = null }
-    if (chat === currentChat) {
-      liveRun = null
-      loadWindow(chat).then(() => {
-        render(); updateSendButton(chat); scrollBottom(true)
-        if (a.error) { const box = el('div', { className: 'm error' }); box.textContent = a.error; $('log').append(box); scrollBottom(true) }
-        else autoPreview(chat)
-      })
-    } else { chat.unread = true; notify(chat) }
-    refreshList()
+    finishRun(chat, a.error || '')
+    if (!a.error && chat === currentChat) setTimeout(() => autoPreview(chat), 50)
   }
+}
+
+function finishRun(chat, error) {
+  chat.running = false
+  if (chat === currentChat) {
+    liveRun = null
+    loadWindow(chat).then(() => {
+      render(); updateSendButton(chat); scrollBottom(true)
+      if (error) { const box = el('div', { className: 'm error' }); box.textContent = error; $('log').append(box); scrollBottom(true) }
+    })
+  } else { chat.unread = true; notify(chat) }
+  refreshList()
 }
 
 async function attachEvents(chat) {
   if (eventCtrl) eventCtrl.abort()
   const ctrl = new AbortController()
   eventCtrl = ctrl
-  if (chat === currentChat) liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+  if (chat === currentChat && !liveRun) liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
   let from = 0, tries = 0
   while (!ctrl.signal.aborted) {
     try {
@@ -2230,14 +2236,17 @@ async function attachEvents(chat) {
         if (typeof eid === 'number') from = Math.max(from, eid + 1)
         if (!isDone) handleEvent(chat, data)
       }, ctrl.signal)
-      if (ctrl.signal.aborted || !chat.running) return
+      if (ctrl.signal.aborted) return
+      // поток закрылся: если сервер говорит, что ответ закончен — фиксируем конец
+      const meta = await api('GET', '/chats/' + chat.id).catch(() => null)
+      if (meta && !meta.running) { finishRun(chat, ''); return }
       tries++
-      if (tries > 5) return
+      if (tries > 8) return
       await sleep(1500, ctrl.signal)
     } catch (e) {
       if (e.name === 'AbortError') return
       tries++
-      if (tries > 5) return
+      if (tries > 8) return
       try { await sleep(1500, ctrl.signal) } catch { return }
     }
   }
@@ -2256,12 +2265,22 @@ async function runAgent(chat, content) {
   updateSendButton(chat); renderList()
   liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
   if (chat === currentChat) paintLive()
+  let sent = null
   try {
-    await api('POST', `/chats/${chat.id}/run`, { ...payload, content })
+    sent = await api('POST', `/chats/${chat.id}/run`, { ...payload, content })
   } catch (e) {
     chat.running = false; updateSendButton(chat); renderList()
     if (chat === currentChat) { const box = el('div', { className: 'm error' }); box.textContent = e.message; $('log').append(box); scrollBottom(true) }
     return
+  }
+  if (chat === currentChat && sent && typeof sent.seq === 'number') {
+    msgMap.set(sent.seq, { role: 'user', content })
+    if (sent.seq + 1 > msgTotal) msgTotal = sent.seq + 1
+    const node = buildNode(sent.seq)
+    if (node) $('log').append(node)
+    const bubble = document.getElementById('live-bubble')
+    if (!bubble) paintLive()
+    scrollBottom(true)
   }
   attachEvents(chat)
 }
@@ -2867,7 +2886,8 @@ $('log').onclick = () => document.querySelector('aside').classList.remove('open'
 $('shade').onclick = () => document.querySelector('aside').classList.remove('open')
 $('attach').onclick = () => $('files').click()
 $('files').onchange = async () => { await addFiles($('files').files); $('files').value = '' }
-$('chat-search').addEventListener('input', renderList)
+let searchTimer = 0
+$('chat-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshList(), 250) })
 
 $('text').oninput = () => {
   updateSlashMenu()
