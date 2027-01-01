@@ -72,6 +72,12 @@ aside{width:268px;background:var(--bg-side);border-right:1px solid var(--border)
 .chat-status:empty{display:none}
 .chat-status.running{width:10px;height:10px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;margin:0 2px}
 .chat-status.unread{width:8px;height:8px;background:var(--accent);border-radius:50%;margin:0 3px;box-shadow:0 0 8px var(--accent)}
+/* работающий чат подсвечен светло-волной */
+@keyframes rowWave{0%{background-position:-140% 0}100%{background-position:240% 0}}
+.row.running{position:relative;overflow:hidden}
+.row.running::before{content:'';position:absolute;inset:0;border-radius:8px;pointer-events:none;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--accent) 16%,transparent) 50%,transparent 70%);background-size:220% 100%;animation:rowWave 2.2s linear infinite;z-index:0}
+.row.running>*{position:relative;z-index:1}
+@media(prefers-reduced-motion:reduce){.row.running::before{animation:none;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--accent) 10%,transparent) 50%,transparent 70%);background-size:100% 100%}}
 .chat-delete{opacity:0;padding:6px 8px;font-size:16px;color:var(--text-mute)}
 .row:hover .chat-delete,.row.on .chat-delete{opacity:1}
 .chat-delete:hover{background:var(--bg-hover);color:var(--error)}
@@ -1275,7 +1281,7 @@ function renderList() {
   const filter = ($('chat-search').value || '').trim().toLowerCase()
   const visible = filter ? chats.filter(c => (c.title || '').toLowerCase().includes(filter) || (c.snippet || '').toLowerCase().includes(filter)) : chats
   $('list').replaceChildren(...visible.map(c => {
-    const row = el('div', { className: 'row' + (c === currentChat ? ' on' : '') })
+    const row = el('div', { className: 'row' + (c === currentChat ? ' on' : '') + (c.running ? ' running' : '') })
     const item = el('button', { className: 'chat-item', onclick: () => open(c) })
     const status = el('span', { className: 'chat-status' + (c.running ? ' running' : c.unread ? ' unread' : '') })
     const titleWrap = el('div', { style: 'flex:1;min-width:0;overflow:hidden' })
