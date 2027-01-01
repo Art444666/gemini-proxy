@@ -39,6 +39,8 @@ AUTO_RESUME = os.getenv("AUTO_RESUME", "1") not in ("0", "false", "off")  # пр
 RESUME_NOTE = ("[Сервер перезапустился: продолжаю прерванную задачу.\n"
                "Вот полная история диалога до прерывания. Продолжай работу с места остановки: "
                "доведи задачу до конца и дай ответ.]")
+CONTINUE_NOTE = ("[Ответ модели оборвался из-за ошибки. Выше — твой неполный ответ. "
+                 "Продолжай ровно с места обрыва: не повторяй уже написанное, а допиши его до конца.]")
 EVENTS_MAX = 20000      # кадров событий в памяти на один запуск
 REPLAY_TTL = 1800       # сколько после конца живёт поток событий для переподключения
 RUNS = {}
@@ -661,6 +663,12 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
             body[key] = payload[key]
     summary_model = (models_policy.FREE_DEFAULT if models_policy.limited(uid)
                      else (M().gemini_model(model) or M().GEMINI_DEFAULT_MODEL))
+    # ретрай после обрыва: в историю дописан неполный ответ, просим модель продолжить его
+    scrap = (getattr(turn_with_retry, "scraps", None) or {}).pop(id(run), None)
+    if scrap and not run.get("resumed"):
+        body["messages"].append({"role": "assistant", "content": scrap.get("content") or "",
+                                 **({"tool_calls": scrap["tool_calls"]} if scrap.get("tool_calls") else {})})
+        body["messages"].append({"role": "user", "content": CONTINUE_NOTE})
     body = await M().compact.compact(body, lambda text: M().summarize_history(summary_model, text, uid=uid))
     # сжатие прошло: сводка видна пользователю как сообщение в чате
     compacted = next((m for m in body.get("messages") or []
@@ -768,6 +776,15 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
     if answer and reasoning and not reasoning_ms:
         reasoning_ms = int((time.time() - turn_started) * 1000)
     failed = bool(err) and not answer and not calls
+    # ретрай: частичный ответ не выбрасываем — модель допишет с места обрыва
+    if err and (answer or calls) and not run["cancel"].is_set():
+        turn_with_retry.scraps = getattr(turn_with_retry, "scraps", None) or {}
+        scrap = {"content": answer}
+        if reasoning:
+            scrap["reasoning"] = reasoning
+        if calls:
+            scrap["tool_calls"] = calls
+        turn_with_retry.scraps[id(run)] = scrap
     try:
         usage.finish(uid, model, {"messages": body["messages"], "tools": body.get("tools")}, ticket, st["chunks"], failed)
     except Exception:
@@ -807,7 +824,8 @@ async def turn_with_retry(run, *args):
         wait_s = min(30, 2 ** min(attempt, 5))
         drop_events(run, "delta")  # обрывок неудачной попытки не показываем
         emit(run, {"gateway_retry": {"attempt": attempt, "wait_ms": wait_s * 1000,
-                                     "error": err or "Модель вернула пустой ответ", "reset": True}}, "delta")
+                                     "error": (err or "Модель вернула пустой ответ") + " — продолжаю с места обрыва",
+                                     "reset": True}}, "delta")
         try:
             await asyncio.wait_for(run["cancel"].wait(), wait_s)
             return None
