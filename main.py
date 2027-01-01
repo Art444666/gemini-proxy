@@ -1,5 +1,8 @@
 import base64
 import codecs
+import functools
+import gzip
+import hashlib
 import hmac
 import os
 import time
@@ -177,6 +180,7 @@ async def lifespan(app: FastAPI):
     yield
     check.cancel()
     agent.stop_janitor()
+    await agent.shutdown()
     try:
         await chat_store.flush_all()  # недописанные чаты не теряем при остановке сервера
     except Exception as exc:
@@ -1322,6 +1326,12 @@ async def sandbox_file(request: Request):
     return JSONResponse({"name": name, "size": len(data), "url": f"/files/download/{fid}", "mime": mime})
 
 
+@functools.lru_cache(maxsize=64)
+def packed_page(page: bytes):
+    """300 КБ страницы сжимаются один раз на аккаунт; повторный заход получает 304."""
+    return 'W/"' + hashlib.sha256(page).hexdigest()[:24] + '"', gzip.compress(page, 6)
+
+
 @app.get("/chat")
 async def chat_page(request: Request):
     uid = request.scope.get("account")
@@ -1329,7 +1339,14 @@ async def chat_page(request: Request):
     if uid:  # страница знает аккаунт сразу: от него зависит, какое локальное хранилище читать
         account = json.dumps({"id": uid, "name": accounts.USERS[uid]["name"]}).replace("<", "\\u003c")
         page = page.replace(b"/*account*/null", account.encode(), 1)
-    return Response(page, media_type="text/html; charset=utf-8")
+    etag, packed = packed_page(page)
+    zipped = "gzip" in request.headers.get("accept-encoding", "")
+    headers = {"ETag": etag, "Vary": "Accept-Encoding"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    if zipped:
+        headers["Content-Encoding"] = "gzip"
+    return Response(packed if zipped else page, media_type="text/html; charset=utf-8", headers=headers)
 
 
 # ============ Multimodal normalization ============

@@ -6,16 +6,18 @@ import usage
 
 def test_limits_and_stats():
     async def run():
-        accounts.USERS["u1"] = {"name": "friend", "plan": "free", "limit": 1}
+        accounts.USERS["u1"] = {"name": "friend", "plan": "free", "tokens": 100}
         usage.DATA.clear()
         body = {"messages": [{"role": "user", "content": "hi"}]}
-        assert await usage.admit("u1", body) == (None, True)
-        usage.finish("u1", "m", body, True, [b'data: {"usage":{"prompt_tokens":5,"completion_tokens":7}}\n\n'])
+        refusal, ticket = await usage.admit("u1", body)
+        assert refusal is None and ticket["turn"]
+        usage.finish("u1", "m", body, ticket, [b'data: {"usage":{"prompt_tokens":5,"completion_tokens":7}}\n\n'])
         tool = {"messages": [{"role": "tool", "content": "ok"}]}
-        assert await usage.admit("u1", tool) == (None, False)  # шаги инструментов не тратят лимит
+        assert (await usage.admit("u1", tool))[1]["turn"] is False  # шаги инструментов не тратят лимит
+        usage._record("u1").update(today=usage.MIN_TURNS, used=100)  # гарантированные ходы и лимит потрачены
         assert (await usage.admit("u1", body))[0]
         s = usage.stats("u1")
-        assert (s["today"], s["tin"], s["tout"], s["models"]["m"]["n"]) == (1, 5, 7, 1)
+        assert (s["today"], s["tin"], s["tout"], s["models"]["m"]["n"]) == (usage.MIN_TURNS, 5, 7, 1)
         assert usage.limit_of(accounts.OWNER) is None
         accounts.USERS.pop("u1")
 

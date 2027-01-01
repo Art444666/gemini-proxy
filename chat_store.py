@@ -241,8 +241,10 @@ async def append(uid, cid, message, title=None) -> int:
         index = await load_index(uid)
         if not index["chats"][cid].get("count"):
             index["chats"][cid]["title"] = str(title)[:60]
-        index["chats"][cid]["tokens"] = int(index["chats"][cid].get("tokens") or 0) \
-            + int(((message.get("usage") or {}).get("total_tokens") or 0) or 0)
+    spent = (message.get("usage") or {}).get("total_tokens")
+    if spent:
+        meta = (await load_index(uid))["chats"][cid]
+        meta["tokens"] = int(meta.get("tokens") or 0) + int(spent)
     await _touch_meta(uid, cid, chat)
     return len(messages) - 1
 
@@ -311,6 +313,15 @@ async def mark_unread(uid, cid):
     index = await load_index(uid)
     if cid in index["chats"]:
         index["chats"][cid]["unread"] = True
+        _dirty(uid, "index")
+
+
+async def set_error(uid, cid, error: str):
+    """Ошибка фоновой задачи: её увидят, даже если вернутся позже."""
+    index = await load_index(uid)
+    meta = index["chats"].get(cid)
+    if meta is not None and (meta.get("error") or "") != error:
+        meta["error"] = error[:500]
         _dirty(uid, "index")
 
 

@@ -7,12 +7,15 @@
 """
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
 import time
 import uuid
+from collections import OrderedDict
 
+import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -30,11 +33,15 @@ import usage
 import user_isolation
 import websearch
 
-CONFIRM_TTL = 180       # сколько ждём разрешения пользователя на действие
+CONFIRM_TTL = 3600      # сколько ждём разрешения пользователя на действие
 STEPS_MAX = 25          # шагов инструментов подряд
-EVENTS_MAX = 4000       # кадров событий в памяти на один запуск
+EVENTS_MAX = 20000      # кадров событий в памяти на один запуск
 REPLAY_TTL = 1800       # сколько после конца живёт поток событий для переподключения
 RUNS = {}
+ANSWERS = OrderedDict()  # точный повтор запроса -> готовый ответ, модель не вызывается
+SEARCHES = OrderedDict()  # (запрос, глубина) -> результат поиска
+ANSWER_TTL, SEARCH_TTL, CACHE_MAX = 24 * 3600, 1800, 300
+SELF_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 _JANITOR = None
 
 DEFAULT_SYSTEM = ("Отвечай на языке пользователя, точно и по делу. Код давай полными рабочими блоками. "
@@ -147,10 +154,43 @@ def text_of(message) -> str:
     return ""
 
 
+def cache_get(cache, key, ttl):
+    item = cache.get(key)
+    return item[1] if item and time.time() - item[0] < ttl else None
+
+
+def cache_put(cache, key, value):
+    cache[key] = (time.time(), value)
+    cache.move_to_end(key)
+    while len(cache) > CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def repair_tools(messages):
+    """Остановка или перезапуск оставляют вызов без результата, а API на такую историю отвечает 400."""
+    out, pending = [], []
+
+    def close():
+        out.extend({"role": "tool", "tool_call_id": i, "content": "Прервано, результата нет"} for i in pending)
+        pending.clear()
+
+    for m in messages:
+        if m.get("role") == "tool":
+            if m.get("tool_call_id") in pending:
+                pending.remove(m["tool_call_id"])
+                out.append(m)
+            continue
+        close()
+        out.append(m)
+        pending.extend(c.get("id") for c in m.get("tool_calls") or [])
+    close()
+    return out
+
+
 def build_messages(system, working, user_hook):
     """Как clean() у клиента: только поля модели, хук дописывается к своему сообщению."""
     msgs = [{"role": "system", "content": system}]
-    for m in context(list(working)):
+    for m in repair_tools(context(list(working))):
         copy = {k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id", "name", "thought_signature")}
         content = copy.get("content")
         if isinstance(content, list):
@@ -310,7 +350,7 @@ def pick_model(uid, payload):
         target = model if external else (M().gemini_model(model) if model else models_policy.FREE_DEFAULT)
         if not models_policy.allowed(target):
             raise ValueError(f"Модель {target} недоступна обычному аккаунту. Выберите бесплатную или дешёвую из списка")
-        return models_policy.FREE_DEFAULT if external else target
+        return target
     if external:
         return model
     return M().gemini_model(model) if model else M().GEMINI_DEFAULT_MODEL
@@ -428,6 +468,10 @@ async def search_tool(run, args):
     query = str(args.get("query") or "").strip()[:400]
     if not query:
         return {"ok": False, "content": "Ошибка: пустой запрос"}
+    cache_key = (query, args.get("deep") is True)
+    cached = cache_get(SEARCHES, cache_key, SEARCH_TTL)
+    if cached:
+        return dict(cached)
     try:
         if query.startswith(("https://", "http://")) and " " not in query:
             result = await websearch.read_url(query)
@@ -442,6 +486,7 @@ async def search_tool(run, args):
     out = {"ok": True, "content": (result.get("answer") or "") + (f"\n\nИсточники:\n{links}" if links else "\n\n(источники не получены)")}
     if sources:
         out["sources"] = sources
+        cache_put(SEARCHES, cache_key, dict(out))
     return out
 
 
@@ -461,7 +506,7 @@ async def ask_confirm(run, text) -> bool:
     cid = uuid.uuid4().hex[:12]
     fut = asyncio.get_running_loop().create_future()
     run["confirms"][cid] = fut
-    emit(run, {"agent": {"kind": "confirm", "id": cid, "text": text}})
+    emit(run, {"agent": {"kind": "confirm", "id": cid, "text": text}}, "confirm:" + cid)
     stop = asyncio.ensure_future(run["cancel"].wait())
     try:
         done, _ = await asyncio.wait({fut, stop}, timeout=CONFIRM_TTL, return_when=asyncio.FIRST_COMPLETED)
@@ -469,6 +514,7 @@ async def ask_confirm(run, text) -> bool:
     finally:
         run["confirms"].pop(cid, None)
         stop.cancel()
+        drop_events(run, "confirm:" + cid)  # отвеченный вопрос не задаём повторно при переподключении
 
 
 async def assistant_tool(run, name, spec, args, tokens):
@@ -550,14 +596,30 @@ async def run_with_hooks(run, name, args, sandbox):
 
 
 # ---------- события ----------
-def emit(run, obj, live=False):
-    if live and not run["attached"]:
-        return  # никто не смотрит: живые дельты не копим, сообщения и так сохранятся
+def emit(run, obj, tag=""):
     run["ids"] += 1
-    run["events"].append(f"id: {run['ids']}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode())
+    run["events"].append((run["ids"], f"id: {run['ids']}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode(), tag))
     if len(run["events"]) > EVENTS_MAX:
         del run["events"][:EVENTS_MAX // 2]
-    run["event"].set()
+    wake(run)
+
+
+def wake(run):
+    event, run["event"] = run["event"], asyncio.Event()
+    event.set()
+
+
+def drop_events(run, tag):
+    run["events"][:] = [e for e in run["events"] if e[2] != tag]
+
+
+async def commit(run, message):
+    """Сообщение в чат и в поток. Куски этого хода после этого не нужны: их заменяет само сообщение."""
+    seq = await chat_store.append(run["uid"], run["chat_id"], message)
+    if message.get("role") == "assistant":
+        drop_events(run, "delta")
+    emit(run, {"agent": {"kind": "msg", "seq": seq, "message": message}})
+    return seq
 
 
 # ---------- запуск ----------
@@ -568,7 +630,7 @@ def start(uid, cid, payload, user):
         return existing
     run = {"uid": uid, "chat_id": cid, "payload": payload, "user": user,
            "events": [], "ids": 0, "event": asyncio.Event(), "done": False, "finished": 0,
-           "cancel": asyncio.Event(), "confirms": {}, "attached": False,
+           "cancel": asyncio.Event(), "confirms": {}, "viewers": 0, "interrupted": False,
            "session": f"agent-{cid}", "pending": None, "st": None, "model_task": None,
            "mapping": {}, "tokens": {}, "data": {}, "hook_session": "", "user_hook": ""}
     RUNS[key] = run
@@ -594,6 +656,14 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                      else (M().gemini_model(model) or M().GEMINI_DEFAULT_MODEL))
     body = await M().compact.compact(body, lambda text: M().summarize_history(summary_model, text, uid=uid))
     body = M().process_reasoning_and_sandbox(body) or body
+    cache_key = None
+    # только первый ход нового сообщения: «перегенерировать» всегда идёт в модель
+    if run["user"] and working and working[-1].get("role") == "user" and not run.get("user_hook") and not run.get("hook_session"):
+        cache_key = hashlib.sha256(json.dumps([uid, body], sort_keys=True, ensure_ascii=False,
+                                              default=str).encode("utf-8", "replace")).hexdigest()
+        cached = cache_get(ANSWERS, cache_key, ANSWER_TTL)
+        if cached:
+            return cached[0], cached[1], [], None, "", 0
     refusal, ticket = await usage.admit(uid, body)
     if refusal:
         return "", "", [], None, refusal, 0
@@ -633,7 +703,7 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                         continue
                     if not isinstance(data, dict):
                         continue
-                    emit(run, data, live=True)
+                    emit(run, data, "delta")
                     if data.get("error"):
                         err = "Ошибка: " + str(data["error"].get("message") or "upstream")
                     delta = (data.get("choices") or [{}])[0].get("delta") or {}
@@ -692,6 +762,8 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                 msg["reasoningMs"] = reasoning_ms
             run["pending"] = msg
         return None
+    if cache_key and answer and not calls and not err:
+        cache_put(ANSWERS, cache_key, (answer, reasoning))
     return answer, reasoning, calls, usage_obj, err, reasoning_ms
 
 
@@ -706,7 +778,9 @@ async def _run(run):
         working = list(chat["messages"])
         user_msg = None
         if run["user"]:
-            working.append(run["user"]["message"])
+            # в чате это сообщение уже есть (без вложений): заменяем полным, а не добавляем второй раз
+            seq = run["user"]["seq"]
+            working = working[:seq] + [run["user"]["message"]]
             user_msg = working[-1]
         tools, system, mapping, tokens, data = await prepare(uid, payload)
         run["mapping"], run["tokens"], run["data"] = mapping, tokens, data
@@ -735,8 +809,8 @@ async def _run(run):
             if turn is None:
                 break
             answer, reasoning, calls, usage_obj, terr, reasoning_ms = turn
-            if terr and not answer and not calls:
-                error = terr
+            if not answer and not calls:
+                error = terr or "Модель вернула пустой ответ"
                 break
             msg = {"role": "assistant", "content": answer}
             if reasoning:
@@ -748,10 +822,10 @@ async def _run(run):
             if calls:
                 msg["tool_calls"] = calls
             run["pending"] = msg
-            seq = await chat_store.append(uid, cid, msg)
-            emit(run, {"agent": {"kind": "msg", "seq": seq, "message": msg}})
+            await commit(run, msg)
             run["pending"] = None
             if not calls:
+                error = terr  # ответ оборвался на середине: говорим об этом
                 break
             working.append(msg)
             for call in calls:
@@ -774,8 +848,7 @@ async def _run(run):
                 for key in ("sources", "files"):
                     if result.get(key):
                         tool_msg[key] = result[key]
-                seq = await chat_store.append(uid, cid, tool_msg)
-                emit(run, {"agent": {"kind": "msg", "seq": seq, "message": tool_msg}})
+                await commit(run, tool_msg)
                 working.append(tool_msg)
         else:
             if step >= STEPS_MAX and not error and not run["cancel"].is_set():
@@ -788,24 +861,24 @@ async def _run(run):
     finally:
         if run["cancel"].is_set() and run.get("pending"):
             try:
-                seq = await chat_store.append(uid, cid, run["pending"])
-                emit(run, {"agent": {"kind": "msg", "seq": seq, "message": run["pending"]}})
+                await commit(run, run["pending"])
             except Exception:
                 pass
             run["pending"] = None
-        run["done"] = True
-        run["finished"] = time.time()
-        chat_store.RUNNING.discard(f"{uid}:{cid}")
+        if run["interrupted"]:
+            error = "Сервер перезапустился, ответ прерван. Нажмите «Перегенерировать»."
         meta = {}
         try:
+            await chat_store.set_error(uid, cid, error)
+            if not run["viewers"]:
+                await chat_store.mark_unread(uid, cid)
             meta = await chat_store.meta_of(uid, cid)
         except Exception:
             pass
-        if not run["attached"]:
-            try:
-                await chat_store.mark_unread(uid, cid)
-            except Exception:
-                pass
+        # между done и последним событием нет await: зритель не уйдёт раньше, чем получит итог
+        chat_store.RUNNING.discard(f"{uid}:{cid}")
+        run["done"] = True
+        run["finished"] = time.time()
         emit(run, {"agent": {"kind": "done", "error": error,
                             "tokens": meta.get("tokens"), "count": meta.get("count")}})
 
@@ -843,16 +916,21 @@ async def run_handler(request: Request):
                 payload[key] = body[key]
         content = body.get("content")
         user, seq = None, None
+        key = f"{uid}:{cid}"
         if content is not None:
             if not isinstance(content, (str, list)):
                 return JSONResponse({"error": "content должен быть строкой или списком"}, 400)
-            active = RUNS.get(f"{uid}:{cid}")
-            if active and not active["done"]:
+            if key in chat_store.RUNNING:
                 return JSONResponse({"error": "Чат уже отвечает"}, 409)
             title = None
             if not index["chats"][cid].get("count"):
                 title = text_of({"content": content})[:40] or None
-            seq = await chat_store.append(uid, cid, {"role": "user", "content": content}, title=title)
+            chat_store.RUNNING.add(key)  # до await: второе устройство не допишет своё сообщение
+            try:
+                seq = await chat_store.append(uid, cid, {"role": "user", "content": content}, title=title)
+            except BaseException:
+                chat_store.RUNNING.discard(key)
+                raise
             user = {"seq": seq, "message": {"role": "user", "content": content}}
         run = start(uid, cid, payload, user)
         if run["user"] != user and user is not None:
@@ -905,23 +983,26 @@ async def events_handler(request: Request):
     run = RUNS.get(f"{uid}:{cid}")
     if not run:
         return JSONResponse({"error": "Диалог не запущен"}, 404)
-    run["attached"] = True
     from_ = request.query_params.get("from_")
-    start = max(0, int(from_)) if from_ and from_.isdigit() else 0
+    start_id = int(from_) if from_ and from_.isdigit() else 0
 
     async def gen():
-        idx = start
-        while True:
-            run["event"].clear()
-            while idx < len(run["events"]):
-                yield run["events"][idx]
-                idx += 1
-            if run["done"]:
-                return
-            try:
-                await asyncio.wait_for(run["event"].wait(), 15)
-            except asyncio.TimeoutError:
-                yield b": ping\n\n"
+        last = start_id - 1
+        run["viewers"] += 1
+        try:
+            while True:
+                event = run["event"]  # берём до чтения: новые события не потеряются
+                for eid, frame, _ in [e for e in run["events"] if e[0] > last]:
+                    last = eid
+                    yield frame
+                if run["done"] and (not run["events"] or run["events"][-1][0] <= last):
+                    return
+                try:
+                    await asyncio.wait_for(event.wait(), 15)
+                except asyncio.TimeoutError:
+                    yield b": ping\n\n"
+        finally:
+            run["viewers"] -= 1
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform",
@@ -971,6 +1052,29 @@ async def _janitor():
             M().cleanup_streams()
         except Exception:
             pass
+        # бесплатный Render засыпает без входящих запросов: пока идёт задача, не даём уснуть
+        if SELF_URL and any(not r["done"] for r in RUNS.values()):
+            try:
+                async with httpx.AsyncClient(timeout=20) as client:
+                    await client.get(SELF_URL + "/healthz")
+            except httpx.HTTPError:
+                pass
+
+
+async def shutdown():
+    """Перед остановкой сервера дописываем в чаты то, что успели получить."""
+    tasks = []
+    for run in RUNS.values():
+        if run["done"]:
+            continue
+        run["interrupted"] = True
+        run["cancel"].set()
+        if run.get("st"):
+            run["st"]["cancelled"] = True
+            run["st"]["event"].set()
+        tasks.append(run["task"])
+    if tasks:
+        await asyncio.wait(tasks, timeout=8)
 
 
 def start_janitor():

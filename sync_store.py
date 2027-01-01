@@ -20,6 +20,7 @@ FILE = pathlib.Path(os.environ["SYNC_FILE"]) if os.getenv("SYNC_FILE") else None
 MEMORY = {}  # id аккаунта -> данные; без базы: файл в /tmp прочитала бы песочница
 MAX_BYTES = 20 * 1024 * 1024
 LOCK = asyncio.Lock()
+CACHE = {}  # id -> последняя копия из базы: агент не ходит в GitHub на каждый запуск
 CIPHER = Fernet(base64.urlsafe_b64encode(SEAL_KEY))
 
 
@@ -73,7 +74,7 @@ def merge(old, new):
             chats[key] = chat
     chats = {k: c for k, c in chats.items() if k not in deleted or number(c.get("updated")) > deleted[k]}
     result = {"chats": chats, "deleted": deleted}
-    for name in ("memory", "prompts", "ui"):
+    for name in ("memory", "prompts", "ui", "settings"):
         a, b = old.get(name) or {"v": "", "t": 0}, new.get(name)
         sealed = isinstance(b, dict) and str(b.get("v")).startswith("e2:") and not str(a.get("v")).startswith("e2:")
         newer = isinstance(b, dict) and (number(b.get("t")) > number(a.get("t")) or sealed and number(b.get("t")) >= number(a.get("t")))
@@ -158,7 +159,11 @@ async def sync_handler(request: Request):
         status = getattr(getattr(exc, "response", None), "status_code", "")
         print("[sync]", exc.__class__.__name__, status)
         return JSONResponse({"error": "База недоступна"}, 503)
-    usage.set_chats(uid, len(result.get("chats") or {}))
+    CACHE[uid] = result
+    if "chats" not in incoming:  # новый клиент: чаты живут отдельно, старые копии не гоняем
+        result = {k: v for k, v in result.items() if k not in ("chats", "deleted")}
+    else:
+        usage.set_chats(uid, len(result.get("chats") or {}))
     return JSONResponse({**result, "durable": bool(TOKEN)})
 
 
@@ -167,6 +172,8 @@ async def read_sync(uid):
     """Данные аккаунта из базы только для чтения: серверному агенту нужны плагины и токены."""
     if not TOKEN:
         return unseal(MEMORY.get(uid, {}))
+    if uid in CACHE:
+        return CACHE[uid]
     headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     url = f"{API}/repos/{REPO}/contents/{github_path(uid)}"
@@ -180,4 +187,5 @@ async def read_sync(uid):
             blob = await client.get(f"{API}/repos/{REPO}/git/blobs/{info['sha']}")
             blob.raise_for_status()
             info = blob.json()
-        return unseal(json.loads(base64.b64decode(info["content"])))
+        CACHE[uid] = unseal(json.loads(base64.b64decode(info["content"])))
+        return CACHE[uid]

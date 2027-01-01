@@ -6,7 +6,7 @@ services:
     region: frankfurt
     healthCheckPath: /healthz
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --timeout-graceful-shutdown 10
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.0

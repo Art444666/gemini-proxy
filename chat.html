@@ -1075,16 +1075,28 @@ async function api(method, path, body) {
   return data
 }
 
+let listing = null
 let saveTimer = 0
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => refreshList(), 400) }
 
-async function refreshList() {
+// несколько таймеров и событий разом не шлют одинаковые запросы
+function refreshList() {
+  const q = ($('chat-search').value || '').trim()
+  if (listing?.q === q) return listing.job
+  const job = loadList().finally(() => { if (listing?.job === job) listing = null })
+  listing = { q, job }
+  return job
+}
+
+async function loadList() {
   const q = ($('chat-search').value || '').trim()
   try {
     const data = await api('GET', '/chats' + (q ? '?q=' + encodeURIComponent(q) : ''))
     chats = data.chats.map(meta => Object.assign(chats.find(c => c.id === meta.id) || {}, meta))
     if (currentChat) currentChat = chats.find(c => c.id === currentChat.id) || currentChat
     renderList()
+    // задачу могли запустить с другого устройства или поток оборвался
+    if (currentChat?.running && !eventCtrl) attachEvents(currentChat)
     return data
   } catch { return null }
 }
@@ -1095,7 +1107,7 @@ function loadSettings() {
     SETTINGS = { system: s.system || '', temperature: s.temperature ?? null, top_p: s.top_p ?? null, max_tokens: s.max_tokens ?? null }
   } catch {}
 }
-function saveSettings() { store.set('global_settings', JSON.stringify(SETTINGS)) }
+function saveSettings() { store.set('global_settings', JSON.stringify(SETTINGS)); scheduleSync() }
 
 const auth = () => ({})  // сайт пускает по входу в аккаунт, токен прокси нужен только внешним программам
 
@@ -1314,19 +1326,30 @@ async function open(c) {
   const prev = currentChat
   if (prev && prev !== c && !prev.count && !prev.running) api('DELETE', '/chats/' + prev.id).catch(() => {})
   if (currentChat !== c && eventCtrl) { eventCtrl.abort(); eventCtrl = null }
+  if (prev !== c) liveRun = null
   currentChat = c
   if (c.unread) { c.unread = false; api('PATCH', '/chats/' + c.id, { unread: false }).catch(() => {}) }
   document.querySelector('aside').classList.remove('open')
   renderList()
   await loadWindow(c)
+  if (currentChat !== c) return  // пока грузили, открыли другой чат
   render()
+  if (c.error && !c.running) showError(c.error)
   updateSendButton(c)
   if (c.running) attachEvents(c)
+}
+
+function showError(text) {
+  const box = el('div', { className: 'm error' })
+  box.textContent = text
+  $('log').append(box)
+  scrollBottom(true)
 }
 
 async function loadWindow(chat) {
   try {
     const data = await api('GET', `/chats/${chat.id}/messages?limit=${PAGE_SIZE}`)
+    if (chat !== currentChat) return
     msgMap.clear()
     msgTotal = data.total
     winFrom = data.total - data.messages.length
@@ -2216,40 +2239,36 @@ function finishRun(chat, error) {
     liveRun = null
     loadWindow(chat).then(() => {
       render(); updateSendButton(chat); scrollBottom(true)
-      if (error) { const box = el('div', { className: 'm error' }); box.textContent = error; $('log').append(box); scrollBottom(true) }
+      if (error) showError(error)
     })
   } else { chat.unread = true; notify(chat) }
   refreshList()
 }
 
 async function attachEvents(chat) {
+  if (chat !== currentChat) return
   if (eventCtrl) eventCtrl.abort()
   const ctrl = new AbortController()
   eventCtrl = ctrl
-  if (chat === currentChat && !liveRun) liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+  if (!liveRun) liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
+  paintLive()
   let from = 0, tries = 0
-  while (!ctrl.signal.aborted) {
+  while (!ctrl.signal.aborted && tries <= 8) {
     try {
       const r = await fetch(`/chats/${chat.id}/events?from_=${from}`, { signal: ctrl.signal, headers: apiHeaders() })
-      if (!r.ok) throw new Error('HTTP ' + r.status)
-      await parseSSEStream(r, (data, eid, isDone) => {
-        if (typeof eid === 'number') from = Math.max(from, eid + 1)
-        if (!isDone) handleEvent(chat, data)
+      if (r.ok) await parseSSEStream(r, (data, eid, isDone) => {
+        if (typeof eid === 'number') { from = Math.max(from, eid + 1); tries = 0 }
+        if (!isDone && !ctrl.signal.aborted) handleEvent(chat, data)
       }, ctrl.signal)
-      if (ctrl.signal.aborted) return
-      // поток закрылся: если сервер говорит, что ответ закончен — фиксируем конец
-      const meta = await api('GET', '/chats/' + chat.id).catch(() => null)
-      if (meta && !meta.running) { finishRun(chat, ''); return }
-      tries++
-      if (tries > 8) return
-      await sleep(1500, ctrl.signal)
-    } catch (e) {
-      if (e.name === 'AbortError') return
-      tries++
-      if (tries > 8) return
-      try { await sleep(1500, ctrl.signal) } catch { return }
-    }
+    } catch (e) { if (e.name === 'AbortError') break }
+    if (ctrl.signal.aborted) break
+    // поток закрылся или сервер перезапускался: спрашиваем, идёт ли ещё задача
+    const meta = await api('GET', '/chats/' + chat.id).catch(() => null)
+    if (meta && !meta.running) { finishRun(chat, meta.error || ''); break }
+    tries++
+    try { await sleep(1500, ctrl.signal) } catch { break }
   }
+  if (eventCtrl === ctrl) eventCtrl = null
 }
 
 async function runAgent(chat, content) {
@@ -2262,6 +2281,7 @@ async function runAgent(chat, content) {
   }
   chat.running = true
   chat.unread = false
+  chat.error = ''
   updateSendButton(chat); renderList()
   liveRun = { content: '', reasoning: '', calls: [], started: Date.now(), reasoningMs: 0, retry: null }
   if (chat === currentChat) paintLive()
@@ -3176,23 +3196,7 @@ window.addEventListener('resize', () => drawBg())
 
 const readJSON = (key, fallback) => { try { return JSON.parse(store.get(key)) || fallback } catch { return fallback } }
 const signature = c => JSON.stringify([c.title, !!c.pinned, c.folder || '', (c.messages || []).map(serializeMessage)])
-const seen = new Map(readJSON('chats', []).map(c => [c.id, signature(c)]))
-const deleted = readJSON('deleted', {})
 let syncTimer, syncing = false
-
-function trackChanges(kept) {
-  const now = Date.now(), ids = new Set(kept.map(c => c.id))
-  for (const item of kept) {
-    const sign = signature(item)
-    if (seen.get(item.id) === sign) continue
-    seen.set(item.id, sign)
-    item.updated = now
-    const chat = chats.find(c => c.id === item.id)
-    if (chat) chat.updated = now
-  }
-  for (const id of [...seen.keys()]) if (!ids.has(id)) { seen.delete(id); deleted[id] = now; fetch('/share/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'X-Account': ACCOUNT.id } }).catch(() => {}) }
-  store.set('deleted', JSON.stringify(deleted))
-}
 
 function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 2000) }
 
@@ -3227,11 +3231,6 @@ async function decryptSync(key, data, meta) {
       return unseal(await aesKey(old), box)
     }
   }
-  // что не расшифровать (старая фраза с другого устройства), остаётся в базе нетронутым
-  for (const [id, c] of Object.entries(data.chats || {})) {
-    if (!c.e2e) continue
-    try { data.chats[id] = { ...JSON.parse(await open(c.e2e)), updated: c.updated } } catch { delete data.chats[id] }
-  }
   for (const name of ['memory', 'prompts']) {
     if (!/^e2e?:/.test(data[name]?.v)) continue
     try { data[name] = { ...data[name], v: await open(data[name].v) } } catch { data[name] = meta[name] }
@@ -3239,26 +3238,27 @@ async function decryptSync(key, data, meta) {
   return data
 }
 
+// настройки, память, шаблоны и плагины хранит сервер; чаты синхронизировать не нужно, они только там
+const SYNCED = { memory: 'memory', prompts: 'prompts', ui: 'ui_prefs', settings: 'global_settings' }
+
 async function syncNow() {
   if (syncing) return scheduleSync()
   syncing = true
   try {
     const meta = readJSON('sync_meta', {})
     const plugins = store.get('plugins') || ''
-    for (const key of ['memory', 'prompts', 'ui']) {
-      const value = store.get(key === 'ui' ? 'ui_prefs' : key) || ''
-      meta[key] ||= { v: '', t: 0 }
-      if (meta[key].v !== value) meta[key] = { v: value, t: Date.now() }
+    for (const [name, local] of Object.entries(SYNCED)) {
+      const value = store.get(local) || ''
+      meta[name] ||= { v: '', t: 0 }
+      if (meta[name].v !== value) meta[name] = { v: value, t: Date.now() }
     }
     const times = tokenTimes()
     const secrets = { v: JSON.stringify(Object.entries(mcpTokens()).map(([name, token]) => ({ name, token, t: times[name] || 1 }))), t: 0 }
-    const local = Object.fromEntries(readJSON('chats', []).map(c => [c.id, { ...c, updated: c.updated || 1 }]))
     const key = await chatKey()
-    const sealed = {}
-    for (const [id, c] of Object.entries(local)) sealed[id] = { updated: c.updated, e2e: await seal(key, JSON.stringify(c)) }
-    const hidden = { ...meta }
-    for (const name of ['memory', 'prompts']) hidden[name] = { ...meta[name], v: await seal(key, meta[name].v) }
-    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify({ chats: sealed, deleted, ...hidden, plugins: { v: plugins, t: 0 }, secrets }) })
+    const body = { plugins: { v: plugins, t: 0 }, secrets }
+    for (const name of Object.keys(SYNCED)) body[name] = meta[name]
+    for (const name of ['memory', 'prompts']) body[name] = { ...meta[name], v: await seal(key, meta[name].v) }
+    const response = await fetch('/sync', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Account': ACCOUNT.id }, body: JSON.stringify(body) })
     if (response.status === 409) return location.reload()
     if (!response.ok) throw new Error(response.status)
     applyRemote(await decryptSync(key, await response.json(), meta), meta, plugins)
@@ -3268,53 +3268,27 @@ async function syncNow() {
 }
 
 function applyRemote(data, meta, plugins) {
-  let changed = false
-  if (!data.durable && !window.dbWarned) { window.dbWarned = true; alert('База не подключена: чаты хранятся только на этом устройстве') }
-  Object.assign(deleted, data.deleted)
-  chats = chats.filter(c => {
-    const gone = !c.running && deleted[c.id] >= (c.updated || 0)
-    if (gone) { seen.delete(c.id); changed = true }
-    return !gone
-  })
-  for (const remote of Object.values(data.chats)) {
-    let chat = chats.find(c => c.id === remote.id)
-    if (chat && (chat.running || (chat.updated || 0) >= remote.updated)) continue
-    if (!chat && deleted[remote.id] >= remote.updated) continue
-    if (!chat) chats.push(chat = { id: remote.id, running: false, ctrl: null, live: null, unread: false })
-    Object.assign(chat, { title: remote.title, pinned: !!remote.pinned, folder: remote.folder || '', updated: remote.updated, messages: remote.messages || [] })
-    seen.set(chat.id, signature(chat))
-    changed = true
+  for (const [name, local] of Object.entries(SYNCED)) {
+    const remote = data[name]
+    // пока шёл запрос, значение могли изменить здесь: тогда не затираем
+    if (!remote || (store.get(local) || '') !== meta[name].v) continue
+    meta[name] = remote
+    if (!remote.t || remote.v === (store.get(local) || '')) continue  // пустое значение тоже переносится: это очистка
+    store.set(local, remote.v)
+    if (name === 'ui') try { Object.assign(UI, JSON.parse(remote.v)); applyUI(); applyBase() } catch {}
+    if (name === 'settings') loadSettings()
   }
-  for (const key of ['memory', 'prompts']) if ((store.get(key) || '') === meta[key].v) { meta[key] = data[key]; store.set(key, data[key].v) }
-  // настройки вида (тема, точки и т. д.)
-  if (data.ui && (store.get('ui_prefs') || '') === meta.ui.v) {
-    meta.ui = data.ui
-    if (data.ui.v && data.ui.v !== store.get('ui_prefs')) {
-      store.set('ui_prefs', data.ui.v)
-      try { Object.assign(UI, JSON.parse(data.ui.v)); applyUI(); applyBase() } catch {}
-    }
-  }
-  delete meta.plugins
   let refill = false
   for (const item of JSON.parse(data.secrets?.v || '[]')) if (item.t > (tokenTimes()[item.name] || 0) && item.token !== undefined) { setMcpToken(item.name, item.token, item.t); refill = true }
   if ((store.get('plugins') || '') !== plugins) scheduleSync()  // список менялся во время запроса: повторяем
-  else if (data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.(); refill = true }
+  else if (data.plugins?.v !== undefined && data.plugins.v !== plugins) { store.set('plugins', data.plugins.v); window.pluginsChanged?.(); refill = true }
   if (refill) window.fillHelper?.()
   store.set('sync_meta', JSON.stringify(meta))
   $('sync-state').textContent = 'Синхронизация: ' + new Date().toLocaleTimeString('ru') + (data.durable ? '' : ' (без базы, копия на сервере временная)')
-  if (!changed) return
-  store.set('deleted', JSON.stringify(deleted))
-  store.set('chats', JSON.stringify(chats.filter(c => c.messages.length).map(c => ({ id: c.id, title: c.title, pinned: c.pinned, folder: c.folder, updated: c.updated, messages: c.messages.map(serializeMessage) }))))
-  const current = chats.find(c => c === currentChat)
-  if (!current || (!current.messages.length && !$('text').value)) open(chats.find(c => c.messages.length))
-  else { if (!document.activeElement?.classList.contains('chat-rename')) renderList(); if (!current.running) render() }
 }
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow() })
 setInterval(() => { if (!document.hidden) syncNow() }, 30000)
-
-// синхронизация теперь не нужна: чаты живут на сервере
-async function syncNow() { return refreshList() }
 
 async function migrateLocalChats() {
   if (store.get('migrated_server')) return
@@ -3343,7 +3317,10 @@ async function initApp() {
   updatePickerTrigger()
   models()
   await migrateLocalChats()
+  syncNow()
   const list = await refreshList()
+  // копия чатов после переноса больше не нужна: они в базе сервера
+  if (list?.durable) { store.del('chats_backup'); store.del('deleted') }
   if (!chats.length) open()
   else {
     const running = chats.find(c => c.running)
@@ -3767,6 +3744,7 @@ function expandCommand(text) {
   function putPlugin(plugin) {
     const json = JSON.stringify([...allPlugins().filter(p => p.name !== plugin.name), { ...plugin, t: Date.now() }])
     store.set('plugins', json)
+    scheduleSync()
     if (store.get('plugins') !== json) return alert('Память браузера переполнена: удали ненужные плагины или чаты')
     refreshCommands(); renderPlugins(); scheduleSync()
   }
@@ -4462,7 +4440,8 @@ async function paintSandbox() {
 }
 const checkAccount = () => getJson('/account').then(info => { paintBadge(info.badge); paintBlock(info.blocked); paintSub(info); paintMessage(info); paintSandbox().catch(() => {}); $('admin-tab').hidden = !info.owner }).catch(() => {})
 checkAccount()
-setInterval(checkAccount, 15000)
+setInterval(() => { if (!document.hidden) checkAccount() }, 15000)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccount() })
 
 // плашка лимита с таймером
 let limitEnd = 0
@@ -4493,7 +4472,7 @@ setInterval(() => {
   if (Date.now() >= limitEnd) { $('limit-card').remove(); paintLimit() }
 }, 1000)
 paintLimit()
-setInterval(paintLimit, 15000)
+setInterval(() => { if (!document.hidden) paintLimit() }, 15000)
 
 // крестики, чтобы не тыкать мимо окна
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
