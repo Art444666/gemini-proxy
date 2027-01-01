@@ -19,13 +19,13 @@ def levels(model: str) -> list:
     name = (model or "").lower()
     if _is_25(name):
         return list(BASE) if "pro" in name else ["disabled", *BASE]
-    if not name.startswith("gemini-") or re.match(r"gemini-[12]\b", name):
+    if not name.startswith("gemini-") or re.match(r"gemini-[12]\\b", name):
         return []
     if name.startswith("gemini-helium"):
         return ["minimal", *BASE, "xhigh"]
     if re.match(r"gemini-4-(neon|hydrogen)", name):
         return [*BASE, "xhigh"]
-    if "flash-lite" in name or re.match(r"gemini-3(\.0|\.5|\.6)?-flash", name):
+    if "flash-lite" in name or re.match(r"gemini-3(\\.0|\\.5|\\.6)?-flash", name):
         return ["minimal", *BASE]
     return list(BASE)
 
