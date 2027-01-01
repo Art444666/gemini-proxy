@@ -493,17 +493,34 @@ footer.composer{position:relative}
 #talk{width:36px;height:36px;border-radius:8px;padding:0}
 #voice-bar{display:flex;align-items:center;gap:12px;padding:6px 2px 10px}
 #voice-bar[hidden]{display:none}
-#v-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.v-card{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--border);border-radius:14px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s,background .15s}
-.v-card:hover{border-color:var(--border-strong);transform:translateY(-1px)}
-.v-card[aria-checked="true"]{border-color:var(--accent);background:var(--accent-soft)}
+.v-now{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:16px;background:var(--accent-soft);margin-bottom:6px}
+.v-now small,.v-card small{display:block;font-size:12px;color:var(--text-mute)}
+.v-now b{font-size:18px;overflow-wrap:anywhere}
+.v-h{margin:18px 0 10px;font-size:14px}
+#v-cards,#v-found{display:flex;flex-direction:column;gap:8px}
+.v-card{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:14px;transition:border-color .15s,background .15s}
+.v-card.on{border-color:var(--accent);background:var(--accent-soft)}
 .v-card i{flex:none;width:34px;height:34px;border-radius:50%;background:radial-gradient(circle at 32% 30%,#fff,hsl(var(--h) 85% 66%) 42%,hsl(calc(var(--h) + 50) 70% 38%))}
-.v-card b{display:block;font-size:14px}
-.v-card small{display:block;font-size:12px;color:var(--text-mute)}
-@media (prefers-reduced-motion:reduce){.v-card{transition:none}.v-card:hover{transform:none}}
-#voice-bar>div{flex:1;min-width:0}
-#voice-bar small{display:block;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#v-orb{width:42px;height:42px;flex-shrink:0;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff8,var(--accent) 55%)}
+.v-card span{flex:1;min-width:0}
+.v-card b{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-card .ui-btn{flex:none}
+.v-search{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.v-search input{flex:1 1 180px;min-width:0}
+.v-search select{width:auto}
+#v-more{margin-top:10px}
+.v-extra{margin-top:20px}
+.v-extra summary{cursor:pointer;color:var(--text-mute);margin-bottom:10px}
+.set-win{position:relative}
+#v-busy{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:20px;border-radius:inherit;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(6px)}
+#v-busy>div{width:min(320px,100%);display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
+#v-busy .v-spin{height:90px;display:grid;place-items:center}
+#v-busy .v-spin .dots{transform:scale(4)}
+#v-busy ol{list-style:none;margin:0;padding:0;width:100%;text-align:left}
+#v-busy li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);animation:vIn .35s both}
+#v-busy li time{color:var(--text-mute);font-variant-numeric:tabular-nums}
+#v-busy.fail b{color:var(--error)}
+@keyframes vIn{from{opacity:0;transform:translateY(8px)}}
+@media (prefers-reduced-motion:reduce){.v-card{transition:none}#v-busy li{animation:none}}
 #voice-bar[data-s="listen"] #v-orb{animation:orb 1.2s ease-in-out infinite}
 #voice-bar[data-s="speak"] #v-orb{animation:orb .5s ease-in-out infinite}
 #voice-bar[data-s="think"] #v-orb{opacity:.6;animation:orb 2s linear infinite}
@@ -619,6 +636,8 @@ aside{background:var(--glass-side);border-right-color:var(--line)}
   .set-win{height:92dvh;padding-top:8px;border-radius:22px 22px 0 0;animation:sheetUp .3s cubic-bezier(.2,.9,.25,1);transition:transform .2s cubic-bezier(.2,.8,.2,1)}
   .set-nav{display:grid;flex-shrink:0;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:hidden;padding:4px 8px 8px}
   .set-nav button{flex-direction:column;justify-content:center;gap:3px;min-width:0;min-height:52px;padding:6px 2px;font-size:11px;text-align:center}
+  .set-win .set-nav{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .set-win .set-nav button{font-size:10px;white-space:normal;overflow-wrap:anywhere}
   .set-body{padding-bottom:max(24px,env(safe-area-inset-bottom))}
   .set-body .line{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
   .set-body .line>:last-child:nth-child(odd){grid-column:1/-1}
@@ -872,7 +891,19 @@ aside>.x-btn{display:none}
 
 </section>
 <section data-p="voice" hidden>
-<p class="setting-help">Речь распознаёт Google (в браузере Chrome), отвечает голос Fish Audio (S3 Pro), ключ уже есть на сервере. Если Fish недоступен, говорит голос браузера.</p><div class="setting-row"><label>Голос ассистента</label><div id="v-cards" role="radiogroup" aria-label="Голос ассистента"></div></div><div class="setting-row"><label for="v-voice">Свой голос по ID</label><input id="v-voice" type="text" placeholder="ID из адреса fish.audio/m/…" autocomplete="off"></div><div class="setting-row"><label for="v-key">Свой ключ Fish Audio (необязательно)</label><input id="v-key" type="password" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="v-lang">Язык речи</label><select id="v-lang"><option value="ru-RU">Русский</option><option value="de-DE">Deutsch</option><option value="en-US">English</option></select></div><div class="line"><button class="ui-btn primary" id="v-save">Сохранить</button><button class="ui-btn" id="v-test">Проверить голос</button></div>
+<div class="v-now"><div><small>Сейчас говорит</small><b id="v-name">Jarvis</b></div><button class="ui-btn primary" id="v-test">Проверить голос</button></div>
+<h4 class="v-h">Мои голоса</h4>
+<div id="v-cards" role="group" aria-label="Мои голоса"></div>
+<h4 class="v-h">Найти голос в Fish Audio</h4>
+<div class="v-search"><input id="v-q" type="search" placeholder="Название голоса" autocomplete="off" aria-label="Название голоса"><select id="v-find-lang" aria-label="Язык голоса"><option value="ru">Русские</option><option value="en">English</option><option value="de">Deutsch</option><option value="">Все</option></select><button class="ui-btn" id="v-find">Найти</button></div>
+<div id="v-found" aria-live="polite"></div>
+<button class="ui-btn" id="v-more" hidden>Показать ещё</button>
+<details class="v-extra"><summary>Дополнительно</summary>
+<div class="setting-row"><label for="v-voice">Голос по ID</label><input id="v-voice" type="text" placeholder="ID из адреса fish.audio/m/…" autocomplete="off"></div>
+<div class="setting-row"><label for="v-key">Свой ключ Fish Audio (необязательно)</label><input id="v-key" type="password" autocomplete="off"></div>
+<div class="setting-row"><label for="v-lang">Язык распознавания речи</label><select id="v-lang"><option value="ru-RU">Русский</option><option value="de-DE">Deutsch</option><option value="en-US">English</option></select></div>
+<div class="line"><button class="ui-btn primary" id="v-save">Сохранить</button></div>
+</details>
 </section>
 <section data-p="helper" hidden>
 <fieldset class="set-card" data-helper="mail"><legend><svg class="ic" aria-hidden="true"><use href="#i-mail"/></svg> Почта</legend><p class="setting-help">Чтение по IMAP с паролем приложения (для Gmail: Аккаунт Google → Безопасность → Пароли приложений).</p><div class="setting-row"><label for="as-mail-email">Адрес</label><input id="as-mail-email" type="email" placeholder="you@gmail.com" autocomplete="off"></div><div class="setting-row"><label for="as-mail-password">Пароль приложения</label><input id="as-mail-password" type="password" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="as-mail-host">IMAP-сервер (для Gmail пусто)</label><input id="as-mail-host" type="text" placeholder="" autocomplete="off"></div><div class="setting-row"><label for="as-mail-send_url">URL отправки (Apps Script)</label><input id="as-mail-send_url" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div><div class="setting-row"><label for="as-mail-send_key">Ключ отправки</label><input id="as-mail-send_key" type="password" placeholder="" autocomplete="off"></div><details><summary>Как включить отправку</summary><p class="setting-help">script.google.com → новый проект → вставить код, заменить ключ → Развернуть → Веб-приложение, «Выполнять как: я», «Доступ: все».</p><pre>function doPost(e){const d=JSON.parse(e.postData.contents)
@@ -4204,7 +4235,7 @@ function expandCommand(text) {
     }
     paintTg()
     const v = conf('voice')
-    fill($('v-key'), v.key || ''); fill($('v-voice'), VOICES.some(x => x[0] === v.voice) ? '' : v.voice || ''); fill($('v-lang'), v.lang || 'ru-RU')
+    fill($('v-key'), v.key || ''); fill($('v-voice'), ''); fill($('v-lang'), v.lang || 'ru-RU')
     paintVoices()
   }
   for (const card of document.querySelectorAll('[data-helper]')) {
@@ -4346,31 +4377,91 @@ function expandCommand(text) {
   if (missing.length) { store.set('plugins', JSON.stringify([...pluginApi_.all(), ...missing])); refreshCommands() }
 
   // ===== голоса =====
-  // [id, имя, подпись, оттенок]; первый — базовый
-  const VOICES = [
-    ['b8957d960f8d415a8388a8e45c3dfeab', 'Базовый', 'Стандартный голос ассистента', 228],
-    ['933563129e564b19a115bedd57b7406a', 'Sarah', 'Женский, из библиотеки Fish', 330],
-    ['ca3007f96ae7499ab87d27ea3599956a', 'E-Girl', 'Из библиотеки Fish', 275],
-    ['9a9cf47702da476aa4629e2506d4a857', 'English', 'Английский голос', 165],
-  ]
-  const voiceId = () => conf('voice').voice || VOICES[0][0]
-  function paintVoices() {
-    for (const card of $('v-cards').children) card.setAttribute('aria-checked', card.dataset.id === ($('v-voice').value.trim() || voiceId()))
+  const JARVIS = { id: 'b8957d960f8d415a8388a8e45c3dfeab', name: 'Jarvis' }
+  const voiceId = () => conf('voice').voice || JARVIS.id
+  const myVoices = () => {
+    const v = conf('voice'), list = [JARVIS, ...(v.saved || []).filter(x => x.id !== JARVIS.id)]
+    if (v.voice && !list.some(x => x.id === v.voice)) list.push({ id: v.voice, name: 'Голос по ID' })
+    return list
   }
-  $('v-cards').append(...VOICES.map(([id, name, about, hue]) => {
-    const card = document.createElement('button')
-    card.type = 'button'; card.className = 'v-card'; card.dataset.id = id; card.setAttribute('role', 'radio')
-    card.innerHTML = `<i style="--h:${hue}"></i><span><b>${name}</b><small>${about}</small></span>`
-    card.onclick = () => {
-      $('v-voice').value = $('v-voice').dataset.filled = ''
-      setMcpToken('assistant:voice', JSON.stringify({ ...conf('voice'), voice: id })); scheduleSync(); paintVoices()
+  function pickVoice(voice) {
+    const v = conf('voice')
+    const saved = voice.id === JARVIS.id ? v.saved || [] : [{ id: voice.id, name: voice.name }, ...(v.saved || []).filter(x => x.id !== voice.id)].slice(0, 6)
+    setMcpToken('assistant:voice', JSON.stringify({ ...v, voice: voice.id, saved })); scheduleSync(); paintVoices()
+  }
+  let sample = null  // { audio, button }
+  function stopSample() {
+    if (!sample) return
+    sample.audio.pause(); withIcon(sample.button, 'play'); sample = null
+  }
+  function voiceCard(voice, about) {
+    const card = el('div', { className: 'v-card' }), orb = el('i'), text = el('span')
+    card.dataset.id = voice.id
+    orb.style.setProperty('--h', [...voice.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7))
+    text.append(el('b', { textContent: voice.name, title: voice.name }), el('small', { textContent: about }))
+    card.append(orb, text)
+    if (voice.sample) {
+      const listen = el('button', { type: 'button', className: 'ui-btn', title: 'Прослушать пример' })
+      listen.onclick = () => {
+        const same = sample?.button === listen
+        stopSample(); silence()
+        if (same) return
+        sample = { audio: new Audio(voice.sample), button: listen }
+        sample.audio.onended = sample.audio.onerror = stopSample
+        withIcon(listen, 'stop'); sample.audio.play().catch(stopSample)
+      }
+      card.append(withIcon(listen, 'play'))
     }
+    card.append(el('button', { type: 'button', className: 'ui-btn v-pick', onclick: () => pickVoice(voice) }))
     return card
-  }))
+  }
+  function markCards() {
+    for (const card of document.querySelectorAll('.v-card')) {
+      const on = card.dataset.id === voiceId(), button = card.querySelector('.v-pick')
+      card.classList.toggle('on', on)
+      button.textContent = on ? 'Выбран' : 'Выбрать'
+      button.setAttribute('aria-pressed', on)
+    }
+  }
+  function paintVoices() {
+    $('v-cards').replaceChildren(...myVoices().map(x => voiceCard(x, x.id === JARVIS.id ? 'Базовый голос' : 'Из библиотеки Fish Audio')))
+    $('v-name').textContent = myVoices().find(x => x.id === voiceId()).name
+    markCards()
+  }
+
+  let found = 0, search = 0
+  async function findVoices(more) {
+    const job = ++search
+    found = more ? found + 1 : 1
+    if (!more) { stopSample(); $('v-found').replaceChildren() }
+    $('v-more').hidden = true
+    const note = el('small', { textContent: 'Ищу…' })
+    $('v-found').append(note)
+    try {
+      const r = await fetch('/tts/voices', { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ q: $('v-q').value, lang: $('v-find-lang').value, page: found, key: conf('voice').key }) })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error?.message || d.error)
+      if (job !== search) return
+      note.remove()
+      $('v-found').append(...d.items.map(x => voiceCard(x, [x.author, x.uses ? x.uses.toLocaleString('ru') + ' озвучек' : ''].filter(Boolean).join(' · '))))
+      if (!d.items.length && !more) $('v-found').append(el('small', { textContent: 'Ничего не нашлось. Попробуйте другое название или язык «Все».' }))
+      $('v-more').hidden = !d.more
+      markCards()
+    } catch (err) {
+      if (job !== search) return
+      found--
+      note.textContent = err.message
+      $('v-more').hidden = !more
+    }
+  }
+  $('v-find').onclick = () => findVoices()
+  $('v-more').onclick = () => findVoices(true)
+  $('v-q').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); findVoices() } }
+  $('v-find-lang').onchange = () => findVoices()
   paintVoices()
 
-  async function fishAudio(text, settings = conf('voice')) {
-    const r = await fetch('/tts', { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ text, key: settings.key, voice: settings.voice }) })
+  async function fishAudio(text, settings = conf('voice'), signal) {
+    const r = await fetch('/tts', { method: 'POST', signal, headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify({ text, key: settings.key, voice: settings.voice }) })
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
       throw new Error(d.error?.message || d.error || 'HTTP ' + r.status)
@@ -4476,17 +4567,64 @@ function expandCommand(text) {
   $('v-orb').onclick = () => { if (!currentChat?.running) listen() }
   const saveVoice = () => {
     for (const id of ['v-key', 'v-voice', 'v-lang']) $(id).value = $(id).dataset.filled = $(id).value.trim()
-    const picked = VOICES.some(x => x[0] === conf('voice').voice) ? conf('voice').voice : ''
-    const v = { key: $('v-key').value, voice: $('v-voice').value || picked, lang: $('v-lang').value }
+    const old = conf('voice'), typed = $('v-voice').value
+    const v = { ...old, key: $('v-key').value, voice: typed || old.voice || '', lang: $('v-lang').value }
     if (!v.key && !v.voice && v.lang === 'ru-RU' && !mcpTokens()['assistant:voice']) return
+    $('v-voice').value = $('v-voice').dataset.filled = ''
     setMcpToken('assistant:voice', JSON.stringify(v)); scheduleSync()
   }
-  $('v-voice').oninput = paintVoices
   $('v-save').onclick = () => { saveVoice(); paintVoices(); alert('Голос сохранён') }
+
+  // проверка: окно настроек закрыто слоем, пока Fish не ответит
+  let test = null  // AbortController
+  const clock = () => new Date().toLocaleTimeString('ru')
+  document.addEventListener('keydown', e => {
+    if (!$('v-busy')) return
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeTest() }
+  }, true)
+  function closeTest() {
+    test?.abort(); test = null
+    player.pause()
+    $('v-busy')?.remove()
+    for (const x of document.querySelector('.set-win').children) x.inert = false
+    $('v-test').focus()
+  }
   $('v-test').onclick = async () => {
-    saveVoice(); paintVoices(); silence(); unlock()
-    try { await play(await fishAudio('Привет! Это проверка голоса.'), null) }
-    catch (err) { alert(err.message) }
+    saveVoice(); paintVoices(); silence(); stopSample(); unlock()
+    const win = document.querySelector('.set-win'), box = el('div', { id: 'v-busy' }), body = el('div')
+    const spin = el('div', { className: 'v-spin' })
+    spin.innerHTML = '<span class="dots" data-fixed data-dots="orbit"><span></span><span></span><span></span></span>'
+    const title = el('b', { textContent: 'Жду ответ Fish Audio…' }), log = el('ol')
+    const timer = el('time', { textContent: '0.0 с' })
+    const button = el('button', { type: 'button', className: 'ui-btn', textContent: 'Отменить', onclick: closeTest })
+    const step = (text, time = clock()) => {
+      const row = el('li')
+      row.append(el('span', { textContent: text }), el('time', { textContent: time }))
+      log.append(row)
+    }
+    for (const x of win.children) x.inert = true
+    body.setAttribute('role', 'status')
+    body.append(spin, title, timer, log, button); box.append(body); win.append(box); button.focus()
+    const job = test = new AbortController(), began = performance.now()
+    const passed = () => ((performance.now() - began) / 1000).toFixed(1) + ' с'
+    const tick = setInterval(() => { timer.textContent = passed() }, 100)
+    const limit = setTimeout(() => job.abort('timeout'), 70000)
+    const finish = (text, failed) => {
+      spin.remove(); title.textContent = text; button.textContent = 'Закрыть'
+      box.classList.toggle('fail', !!failed)
+    }
+    step(`Запрос отправлен: ${$('v-name').textContent}`)
+    try {
+      const url = await fishAudio(`Привет! Это ${$('v-name').textContent}. Проверка голоса.`, conf('voice'), job.signal)
+      if (test !== job) return URL.revokeObjectURL(url)
+      step(`Ответ пришёл за ${passed()}`)
+      await play(url, () => { if (test === job) { step('Голос прозвучал'); finish('Всё работает') } })
+      if (test === job) title.textContent = 'Играет голос…'
+    } catch (err) {
+      if (test !== job) return
+      step(`Ошибка через ${passed()}`)
+      finish(job.signal.aborted ? 'Fish Audio не ответил за 70 секунд' : err.message, true)
+    } finally { clearInterval(tick); clearTimeout(limit); timer.textContent = passed() }
   }
 })()
 

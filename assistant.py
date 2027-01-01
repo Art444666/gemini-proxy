@@ -19,8 +19,9 @@ import telegram_user
 from plugins import check_public
 from websearch import page_text
 
-# общий ключ озвучки для всех аккаунтов; FISH_API_KEY в окружении его заменяет. В браузер не отдаётся
-FISH_KEY = os.environ.pop("FISH_API_KEY", "").strip() or "sk-fish-UrTZ0DFKgMi1HpGA5I7JFiw15Ibtf6oU0Pw2zOfYTgW4Izkoe"
+# общий ключ озвучки для всех аккаунтов. В браузер не отдаётся
+FISH_ENV_KEY = os.environ.pop("FISH_API_KEY", "").strip()  # запасной, если общий не принят
+FISH_KEY = "sk-fish-UrTZ0DFKgMi1HpGA5I7JFiw15Ibtf6oU0Pw2zOfYTgW4Izkoe"
 FISH_MODEL = "s3-pro-free"  # опечатку Fish не считает ошибкой, а списывает деньги как за s3-pro
 FISH_VOICE = "b8957d960f8d415a8388a8e45c3dfeab"  # базовый голос
 IMAP_HOSTS = {"gmail.com": "imap.gmail.com", "yandex.ru": "imap.yandex.ru", "ya.ru": "imap.yandex.ru",
@@ -355,31 +356,87 @@ async def assistant_handler(request: Request):
         return JSONResponse({"error": f"Не получилось: {exc.__class__.__name__}"}, 502)
 
 
-async def tts_handler(request: Request):
+def fish_denied(request: Request):
     if not request.scope.get("app_session"):
         return JSONResponse({"error": "Нужен вход по паролю"}, 403)
     if accounts.USERS.get(request.scope.get("account"), {}).get("blocked"):  # общий ключ не для заблокированных
         return JSONResponse({"error": "Аккаунт заблокирован администратором"}, 403)
+
+
+async def fish_request(client, method: str, path: str, own: str, headers=None, **kw):
+    """Пробует свой ключ, общий и серверный: неподходящий старый ключ не должен глушить озвучку."""
+    first = None
+    for key in dict.fromkeys(k for k in (own, FISH_KEY, FISH_ENV_KEY) if k):
+        response = await getattr(client, method)(
+            "https://api.fish.audio" + path, headers={**(headers or {}), "Authorization": f"Bearer {key}"}, **kw)
+        if response.status_code not in (401, 402, 403):
+            return response
+        first = first or response
+    return first
+
+
+def fish_error(response):
+    hint = {400: "неверный ID голоса или запрос", 401: "ключ не подходит",
+            402: "бесплатный доступ закончился или нет средств", 404: "голос не найден",
+            429: "слишком много запросов"}
+    text = f"Fish Audio: {hint.get(response.status_code, 'ошибка')} (HTTP {response.status_code})"
+    try:
+        detail = str(response.json().get("message") or "")[:200]
+    except (ValueError, AttributeError):
+        detail = ""
+    return JSONResponse({"error": f"{text}. {detail}" if detail else text}, 502)
+
+
+async def tts_handler(request: Request):
+    denied = fish_denied(request)
+    if denied:
+        return denied
     try:
         body = await request.json()
-        key = str(body.get("key") or "").strip() or FISH_KEY
-        if not key:
-            return JSONResponse({"error": "Нет ключа Fish Audio: Настройки → Голос"}, 400)
         text = str(body.get("text") or "").strip()[:3000]
         if not text:
             return JSONResponse({"error": "Нечего озвучивать"}, 400)
         voice = str(body.get("voice") or "").strip() or FISH_VOICE
         payload = {"text": text, "format": "mp3", "reference_id": voice}
         async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post("https://api.fish.audio/v1/tts", json=payload,
-                                         headers={"Authorization": f"Bearer {key}", "model": FISH_MODEL})
+            response = await fish_request(client, "post", "/v1/tts", str(body.get("key") or "").strip(),
+                                          {"model": FISH_MODEL}, json=payload)
         if response.status_code != 200:
-            hint = {400: "неверный ID голоса или запрос", 401: "ключ не подходит",
-                    402: "бесплатный доступ закончился или нет средств", 429: "слишком много запросов"}
-            return JSONResponse({"error": f"Fish Audio: {hint.get(response.status_code, 'HTTP ' + str(response.status_code))}"}, 502)
+            return fish_error(response)
         return Response(response.content, media_type="audio/mpeg")
     except (ValueError, AttributeError, httpx.HTTPError) as exc:
         return JSONResponse({"error": f"Озвучка не получилась: {exc.__class__.__name__}"}, 502)
+
+
+async def voices_handler(request: Request):
+    """Поиск по библиотеке голосов Fish Audio."""
+    denied = fish_denied(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+        query = str(body.get("q") or "").strip()[:100]
+        page = min(max(int(body.get("page") or 1), 1), 50)
+        params = {"page_size": 12, "page_number": page, "sort_by": "score" if query else "task_count"}
+        if query:
+            params["title"] = query
+        if body.get("lang") in ("ru", "en", "de"):
+            params["language"] = body["lang"]
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await fish_request(client, "get", "/model", str(body.get("key") or "").strip(), params=params)
+        if response.status_code != 200:
+            return fish_error(response)
+        data = response.json()
+        items = []
+        for voice in data.get("items") or []:
+            sample = next((s.get("audio") for s in voice.get("samples") or []
+                           if str(s.get("audio") or "").startswith("https://")), "")
+            items.append({"id": str(voice.get("_id") or ""), "name": str(voice.get("title") or "Без названия")[:80],
+                          "author": str((voice.get("author") or {}).get("nickname") or "")[:60],
+                          "uses": int(voice.get("task_count") or 0), "sample": sample})
+        return JSONResponse({"items": items, "more": page * 12 < int(data.get("total") or 0)})
+    except (ValueError, TypeError, AttributeError, httpx.HTTPError) as exc:
+        return JSONResponse({"error": f"Поиск голосов не получился: {exc.__class__.__name__}"}, 502)
 
 
 async def start_telegram_bot_poller(conf: dict):

@@ -26,7 +26,7 @@ import sync_store
 from narration import Narration
 import compact
 import effort as effort_levels
-from assistant import assistant_handler, tts_handler
+from assistant import assistant_handler, tts_handler, voices_handler
 from telegram_user import login_handler as telegram_login_handler
 import models_policy
 import providers
@@ -1769,6 +1769,7 @@ app.add_api_route("/chats/{chat_id}/events", agent.events_handler, methods=["GET
 app.add_api_route("/chats/{chat_id}/compact", agent.compact_handler, methods=["POST"])
 app.add_api_route("/memory", memory_store.memory_handler, methods=["POST"])
 app.add_api_route("/tts", tts_handler, methods=["POST"])
+app.add_api_route("/tts/voices", voices_handler, methods=["POST"])
 app.add_api_route("/telegram/login", telegram_login_handler, methods=["POST"])
 app.add_api_route("/v1/chat/completions", chat_handler, methods=["POST"])
 app.add_api_route("/chat/completions", chat_handler, methods=["POST"])

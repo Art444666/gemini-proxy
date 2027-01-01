@@ -52,3 +52,32 @@ def test_blocked_and_empty(monkeypatch):
     assert response.status_code == 403 and not sent
     response, sent = run({"text": "  "}, monkeypatch)
     assert response.status_code == 400 and not sent and json.loads(response.body)["error"]
+
+
+def test_bad_own_key_falls_back_and_search(monkeypatch):
+    seen = []
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            pass
+
+        async def get(self, url, headers, params):
+            seen.append((headers["Authorization"], params))
+            bad = headers["Authorization"] == "Bearer old"
+            data = {"total": 30, "items": [{"_id": "abc", "title": "Голос", "samples": [{"audio": "https://a/b.mp3"}]}]}
+            return type("R", (), {"status_code": 401 if bad else 200, "json": lambda self: data})()
+
+    monkeypatch.setattr(assistant.httpx, "AsyncClient", Client)
+    monkeypatch.setitem(accounts.USERS, "u1", {"name": "u1"})
+    response = asyncio.run(assistant.voices_handler(Request({"q": "гол", "lang": "ru", "key": "old"})))
+    data = json.loads(response.body)
+    assert response.status_code == 200 and data["more"]
+    assert data["items"][0]["id"] == "abc" and data["items"][0]["sample"] == "https://a/b.mp3"
+    assert [auth for auth, _ in seen] == ["Bearer old", f"Bearer {assistant.FISH_KEY}"]
+    assert seen[-1][1]["title"] == "гол" and seen[-1][1]["language"] == "ru"
