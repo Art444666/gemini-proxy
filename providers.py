@@ -48,6 +48,7 @@ def load() -> dict:
 PROVIDERS = load()
 LEVELS = {}  # "имя/модель" -> уровни размышлений, которые сообщил сам агрегатор
 LOADED = set()  # агрегаторы, чей /models уже прочитан
+LAST = {}  # имя -> последний удачно полученный список моделей
 
 
 def parse_levels(info: dict) -> list:
@@ -184,8 +185,10 @@ async def _fetch_models(client, name: str, provider: dict) -> list:
             LEVELS[f"{name}/{m['id']}"] = parse_levels(m)
         LOADED.add(name)
         ids = ids or [str(m["id"]) for m in data]
+        LAST[name] = ids
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")
+        ids = ids or LAST.get(name, [])
     return [{"id": f"{name}/{i}", "object": "model", "created": 0, "owned_by": name,
              "efforts": LEVELS.get(f"{name}/{i}", [])} for i in ids]
 
