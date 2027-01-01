@@ -794,11 +794,6 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
     # полный ответ = оборванный кусок прошлой попытки + продолжение модели
     answer, reasoning, calls = glue_scrap(glue, answer, reasoning, calls)
     failed = bool(err) and not answer and not calls
-    if not err and (answer or calls):
-        try:
-            await chat_store.set_model(uid, run["chat_id"], model if external else st.get("model") or primary)
-        except Exception:
-            pass
     # ретрай: частичный ответ не выбрасываем — модель допишет с места обрыва
     if err and (answer or calls) and not run["cancel"].is_set():
         turn_with_retry.scraps = getattr(turn_with_retry, "scraps", None) or {}
@@ -889,6 +884,8 @@ async def _run(run):
         tools, system, mapping, tokens, data = await prepare(uid, payload)
         run["mapping"], run["tokens"], run["data"] = mapping, tokens, data
         model = pick_model(uid, payload)
+        if payload.get("model"):
+            await chat_store.set_model(uid, cid, model)  # выбранная модель: на ней продолжим после рестарта
         external = providers.resolve(model)
         if external:
             primary, candidates = model, [model]
@@ -897,6 +894,8 @@ async def _run(run):
             candidates = [primary] + [m for m in M().GEMINI_FALLBACK_MODELS if m != primary]
             if models_policy.limited(uid):
                 candidates = [m for m in candidates if models_policy.allowed(m)]
+            if run.get("resumed"):
+                candidates = [primary]  # после рестарта только модель чата, без запасных
         sandbox = bool(payload.get("sandbox"))
         if sandbox and any(p.get("hooksOn") for p in active_plugins(data)):
             run["hook_session"] = (await run_hooks(uid, run, "SessionStart", {"source": "startup"}))["context"]
@@ -1188,12 +1187,9 @@ async def shutdown():
         await asyncio.wait(tasks, timeout=8)
 
 
-def resume_model(uid, meta):
-    """Модель для продолжения после рестарта: последняя рабочая в чате, иначе дешёвая по умолчанию."""
-    model = str((meta or {}).get("model") or "")
-    if model and (not models_policy.limited(uid) or models_policy.allowed(model)):
-        return model
-    return models_policy.FREE_DEFAULT
+def resume_model(meta):
+    """Модель для продолжения после рестарта: та, что стояла в чате. У старых чатов записи нет."""
+    return str((meta or {}).get("model") or "") or models_policy.FREE_DEFAULT
 
 
 async def resume_runs():
@@ -1217,7 +1213,7 @@ async def resume_runs():
             if "перезапустился" not in err or f"{uid}:{cid}" in chat_store.RUNNING:
                 continue
             try:
-                run = start(uid, cid, {"model": resume_model(uid, meta), "retry": True, "auto_ok": True}, None)
+                run = start(uid, cid, {"model": resume_model(meta), "retry": True, "auto_ok": True}, None)
                 run["resumed"] = True
                 print(f"[resume] продолжаю чат {cid} ({uid})", flush=True)
             except Exception as exc:

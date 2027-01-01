@@ -326,7 +326,7 @@ async def set_error(uid, cid, error: str):
 
 
 async def set_model(uid, cid, model: str):
-    """Последняя модель, ответившая в чате: на ней продолжаем после перезапуска сервера."""
+    """Модель, выбранная в чате: на ней продолжаем после перезапуска сервера."""
     index = await load_index(uid)
     meta = index["chats"].get(cid)
     if meta is not None and meta.get("model") != model:
