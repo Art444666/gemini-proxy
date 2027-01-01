@@ -528,7 +528,9 @@ async def assistant_tool(run, name, spec, args, tokens):
                 info = json.loads(found)
             except Exception:
                 return {"ok": False, "content": "Не получилось уточнить чат: " + str(found)[:200]}
-        if not await ask_confirm(run, spec["ask"](args, info)):
+        auto = (run.get("payload") or {}).get("auto_ok")
+        auto = isinstance(auto, list) and spec["kind"] in auto
+        if not auto and not await ask_confirm(run, spec["ask"](args, info)):
             return {"ok": False, "content": "Пользователь не разрешил это действие."}
         confirmed = str(info.get("confirm") or "")
     try:
@@ -705,7 +707,8 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
                         continue
                     emit(run, data, "delta")
                     if data.get("error"):
-                        err = "Ошибка: " + str(data["error"].get("message") or "upstream")
+                        e = data["error"]  # агрегаторы иногда присылают строку вместо объекта
+                        err = "Ошибка: " + str((e.get("message") if isinstance(e, dict) else e) or "upstream")
                     delta = (data.get("choices") or [{}])[0].get("delta") or {}
                     rc = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking_content") or delta.get("thinking")
                     if rc:
@@ -767,6 +770,34 @@ async def model_turn(run, working, tools, system, model, external, primary, cand
     return answer, reasoning, calls, usage_obj, err, reasoning_ms
 
 
+async def turn_with_retry(run, *args):
+    """Повторяет ход модели при любой ошибке, пока не получится или пользователь не нажмёт «Стоп»."""
+    attempt = 0
+    while True:
+        try:
+            turn = await model_turn(run, *args)
+        except Exception as exc:
+            print("[agent turn]", exc.__class__.__name__, str(exc)[:200], flush=True)
+            turn = ("", "", [], None, f"Внутренняя ошибка: {exc.__class__.__name__}", 0)
+        if turn is None:
+            return None
+        answer, _, calls, _, err, _ = turn
+        if not err and (answer or calls):
+            return turn
+        if run["payload"].get("retry") is False or run["cancel"].is_set():
+            return turn
+        attempt += 1
+        wait_s = min(30, 2 ** min(attempt, 5))
+        drop_events(run, "delta")  # обрывок неудачной попытки не показываем
+        emit(run, {"gateway_retry": {"attempt": attempt, "wait_ms": wait_s * 1000,
+                                     "error": err or "Модель вернула пустой ответ", "reset": True}}, "delta")
+        try:
+            await asyncio.wait_for(run["cancel"].wait(), wait_s)
+            return None
+        except asyncio.TimeoutError:
+            pass
+
+
 async def _run(run):
     uid, cid = run["uid"], run["chat_id"]
     payload = run["payload"]
@@ -805,10 +836,12 @@ async def _run(run):
         step = 0
         while not error and not run["cancel"].is_set() and step < STEPS_MAX:
             step += 1
-            turn = await model_turn(run, working, tools, system, model, external, primary, candidates)
+            turn = await turn_with_retry(run, working, tools, system, model, external, primary, candidates)
             if turn is None:
                 break
             answer, reasoning, calls, usage_obj, terr, reasoning_ms = turn
+            if terr:
+                calls = []  # оборванные вызовы инструментов не выполняем
             if not answer and not calls:
                 error = terr or "Модель вернула пустой ответ"
                 break
@@ -835,13 +868,17 @@ async def _run(run):
                 try:
                     args = json.loads((call.get("function") or {}).get("arguments") or "{}")
                 except Exception:
-                    args = {}
-                if not isinstance(args, dict):
+                    args = None
+                bad_args = not isinstance(args, dict)
+                if bad_args:
                     args = {}
                 started = time.time()
                 cmd = str(args.get("filename") or args.get("path") or args.get("query") or args.get("command")
                           or args.get("code") or args.get("script") or args.get("text") or name)
-                result = await run_with_hooks(run, name, args, sandbox)
+                if bad_args:
+                    result = {"ok": False, "content": "Ошибка: аргументы вызова не JSON-объект, повтори вызов"}
+                else:
+                    result = await run_with_hooks(run, name, args, sandbox)
                 tool_msg = {"role": "tool", "tool_call_id": call.get("id"), "kind": name, "name": name, "cmd": cmd,
                             "ms": int((time.time() - started) * 1000), "ok": bool(result.get("ok", True)),
                             "content": str(result.get("content") or "")}
@@ -911,7 +948,8 @@ async def run_handler(request: Request):
         if cid not in index["chats"]:
             return JSONResponse({"error": "Чат не найден"}, 404)
         payload = {}
-        for key in ("model", "effort", "web", "sandbox", "ltm", "system", "temperature", "top_p", "max_tokens"):
+        for key in ("model", "effort", "web", "sandbox", "ltm", "system", "temperature", "top_p", "max_tokens",
+                    "retry", "auto_ok"):
             if body.get(key) is not None:
                 payload[key] = body[key]
         content = body.get("content")
