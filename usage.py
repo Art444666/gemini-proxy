@@ -141,7 +141,8 @@ def stats(uid):
 def admin_list():
     return [{"id": uid, "name": u["name"], "owner": uid == accounts.OWNER, "plan": u.get("plan", "free"),
              "custom": u.get("limit"), "blocked": bool(u.get("blocked")),
-             "sandbox": bool(u.get("sandbox_enabled", True)), **stats(uid)}
+             "sandbox": bool(u.get("sandbox_enabled", True)),
+             "email": u.get("email", "") if u.get("email_verified") else "", **stats(uid)}
             for uid, u in accounts.USERS.items()]
 
 

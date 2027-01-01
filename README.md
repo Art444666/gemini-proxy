@@ -88,7 +88,20 @@ Settings → Аккаунт. `LOCK_MINUTES` forces it for everyone.
   Its password is `OWNER_PASSWORD` (falls back to `APP_PASSWORD`) until changed in the chat.
 - Registration needs an invite: the owner copies the link in Settings → Аккаунт (`/register#invite=<code>`),
   so the new person only picks a name and a password. Set `INVITE_CODE` to change the code.
-- Other accounts store chats in `users/<id>/`. They have no sandbox: it runs commands on the server.
+- Without an invite a person also gives an e-mail and types the 6-digit code sent to it. Such an account
+  has no privileges (free plan, no sandbox); the owner sees the address in the admin panel. To turn this on,
+  create a project at script.google.com with the code below, deploy it as a web app (execute as: me,
+  access: anyone) and set `MAIL_SCRIPT_URL` and `MAIL_SCRIPT_KEY` on the server.
+
+  ```js
+  function doPost(e) {
+    const d = JSON.parse(e.postData.contents)
+    if (d.key !== 'PUT-YOUR-SECRET-HERE') return ContentService.createTextOutput('no')
+    MailApp.sendEmail(d.to, d.subject, d.text)
+    return ContentService.createTextOutput('ok')
+  }
+  ```
+- Other accounts store chats in `users/<id>/`. Invited ones get an isolated sandbox, which the owner can turn off.
 - All accounts share the server's Gemini keys. `APP_PASSWORD` must stay set: stored tokens are
   encrypted with a key derived from it.
 

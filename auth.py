@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import accounts
+import mailer
 import usage
 import passkey
 
@@ -102,8 +103,13 @@ button:disabled{opacity:.6;cursor:wait}
 <form id="up" method="post" action="/register" hidden>
 <label>Имя аккаунта<input name="name" autocomplete="username" minlength="2" maxlength="24" required></label>
 <label>Пароль, от 8 символов<span class="pass"><input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required><button type="button" class="eye">Показать</button></span></label>
-<label>Код приглашения<input name="invite" autocomplete="off" required></label>
+<label>Код приглашения, если есть<input name="invite" autocomplete="off"></label>
+<label>Почта, если кода нет<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
 <button class="go">Создать аккаунт</button></form>
+<form id="code" method="post" action="/register/verify" hidden>
+<input type="hidden" name="token" value="__TOKEN__">
+<label>Код из письма, 6 цифр<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+<button class="go">Подтвердить</button></form>
 <button type="button" id="fp" hidden>Войти по отпечатку</button>
 <p id="msg" role="alert">__MESSAGE__</p>
 </div></main><script>
@@ -129,9 +135,9 @@ try { saved = [...Object.values(JSON.parse(localStorage.getItem('passkeys') || '
 const fp = document.getElementById('fp')
 const canFp = saved.length && window.PublicKeyCredential
 const show = id => {
-  for (const f of ['in', 'up']) document.getElementById(f).hidden = f !== id
-  for (const b of document.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed', b.dataset.show === id)
-  document.getElementById('sub').textContent = id === 'in' ? 'С возвращением' : 'Новый аккаунт по приглашению'
+  for (const f of ['in', 'up', 'code']) document.getElementById(f).hidden = f !== id
+  for (const b of document.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed', b.dataset.show === (id === 'code' ? 'up' : id))
+  document.getElementById('sub').textContent = { in: 'С возвращением', up: 'Новый аккаунт', code: 'Подтвердите почту' }[id]
   fp.hidden = !canFp || id !== 'in'
 }
 for (const b of document.querySelectorAll('[data-show]')) b.onclick = () => { document.getElementById('msg').textContent = ''; show(b.dataset.show) }
@@ -141,13 +147,23 @@ for (const b of document.querySelectorAll('.eye')) b.onclick = e => {
   i.type = hidden ? 'text' : 'password'
   b.textContent = hidden ? 'Скрыть' : 'Показать'
 }
-for (const f of document.forms) f.onsubmit = () => { const b = f.querySelector('.go'); b.disabled = true; b.textContent = f.id === 'in' ? 'Входим…' : 'Создаём…' }
+for (const f of document.forms) f.onsubmit = () => { const b = f.querySelector('.go'); b.disabled = true; b.textContent = { in: 'Входим…', up: 'Отправляем…', code: 'Проверяем…' }[f.id] }
 addEventListener('pageshow', e => { if (e.persisted) location.reload() })
+// с кодом приглашения почта не нужна
+const up = document.getElementById('up')
+const needMail = () => {
+  const mail = up.elements.email, off = !!up.elements.invite.value.trim()
+  mail.required = !off
+  mail.disabled = off
+  mail.closest('label').hidden = off
+}
+up.elements.invite.oninput = needMail
+needMail()
 show('__MODE__')
 const invite = new URLSearchParams(location.hash.slice(1)).get('invite')
-if (invite) {
-  const up = document.getElementById('up')
+if (invite && '__MODE__' !== 'code') {
   up.elements.invite.value = invite
+  needMail()
   up.elements.invite.closest('label').hidden = true
   up.action = '/register' + location.hash  // код не теряется, если имя занято
   show('up')
@@ -476,8 +492,9 @@ async def account_route(request, path):
     return JSONResponse({"error": "Не найдено"}, 404)
 
 
-def page(message="", status=401, mode="in"):
-    return HTMLResponse(PAGE.replace("__MESSAGE__", message).replace("__MODE__", mode), status,
+def page(message="", status=401, mode="in", token=""):
+    html = PAGE.replace("__MESSAGE__", message).replace("__MODE__", mode).replace("__TOKEN__", token)
+    return HTMLResponse(html, status,
                         {"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
 
@@ -488,6 +505,75 @@ def valid_api_token(request):
     return bool(expected) and hmac.compare_digest(given.strip().encode(), expected.encode())
 
 
+PENDING = {}  # токен -> заявка на регистрацию по почте; в базу попадает только после кода
+CODE_TTL, CODE_TRIES = accounts.VERIFICATION_CODE_TTL, 5
+MAIL_PER_ADDRESS, MAIL_PER_WINDOW, MAIL_PER_DAY = 3, 30, 90  # у Apps Script около 100 писем в сутки
+MAILED = []  # время отправленных писем за сутки
+
+
+def prune_pending():
+    now = time.time()
+    for token in [t for t, p in PENDING.items() if p["expires"] < now]:
+        del PENDING[token]
+    MAILED[:] = [t for t in MAILED if now - t < 86400]
+
+
+async def request_code(request, name, password, email):
+    """Шаг 1 без приглашения: проверяет данные и шлёт код на почту."""
+    if not mailer.configured():
+        return page("Регистрация по почте не настроена. Попросите ссылку-приглашение", 503, "up")
+    if not take_attempt(("signup", client_ip(request))):
+        return page(*TOO_MANY, "up")
+    await accounts.load(force=True)
+    name = accounts.check_name(name, accounts.USERS)
+    accounts.check_password(password)
+    if not email:
+        raise accounts.AccountError("Укажите почту или код приглашения")
+    email = accounts.check_email(email, accounts.USERS)
+    hashed = await asyncio.to_thread(accounts.hash_password, password)
+    prune_pending()
+    limits = ((("mail-to", email), MAIL_PER_ADDRESS), ("mail-all", MAIL_PER_WINDOW))
+    if len(MAILED) >= MAIL_PER_DAY or not take_attempt(("mail", client_ip(request)), limits):
+        return page("Слишком много писем. Попробуйте позже", 429, "up")
+    MAILED.append(time.time())
+    code, token = f"{secrets.randbelow(1000000):06d}", secrets.token_hex(16)
+    if not await mailer.send(email, "Код подтверждения Gemini Chat",
+                             f"Ваш код: {code}\nОн действует {CODE_TTL // 60} минут.\n"
+                             "Если вы не регистрировались, ничего делать не нужно."):
+        return page("Не удалось отправить письмо. Попробуйте позже", 502, "up")
+    for old in [t for t, p in PENDING.items() if p["email"] == email]:  # действует только последний код
+        del PENDING[old]
+    PENDING[token] = {"name": name, "hashed": hashed, "email": email, "code": code,
+                      "expires": time.time() + CODE_TTL, "tries": 0}
+    return page("Код отправлен на почту. Проверьте и папку «Спам»", 200, "code", token)
+
+
+async def confirm_code(request):
+    """Шаг 2: верный код создаёт аккаунт без привилегий и сразу впускает."""
+    body = await read_body(request, 4096)
+    form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
+    token, code = form.get("token", ""), form.get("code", "").replace(" ", "")
+    prune_pending()
+    entry = PENDING.get(token)
+    if not entry:
+        return page("Код истёк. Заполните регистрацию заново", 400, "up")
+    entry["tries"] += 1
+    if not hmac.compare_digest(code.encode(), entry["code"].encode()):
+        if entry["tries"] >= CODE_TRIES:
+            del PENDING[token]
+            return page("Слишком много неверных кодов. Заполните регистрацию заново", 429, "up")
+        return page("Неверный код", 403, "code", token)
+    del PENDING[token]  # до записи в базу: двойное нажатие не создаст два аккаунта
+    try:
+        uid = await accounts.register(entry["name"], email=entry["email"], hashed=entry["hashed"])
+    except accounts.AccountError as exc:
+        if exc.status != 503:  # имя или почту успели занять
+            return page(exc.message, exc.status, "up")
+        PENDING[token] = entry  # база недоступна: код ещё пригодится
+        return page(exc.message, exc.status, "code", token)
+    return trust_device(start_session(RedirectResponse("/chat", 303), uid), uid)
+
+
 async def sign_in(request, register=False):
     mode = "up" if register else "in"
     if not PASSWORD:
@@ -496,6 +582,8 @@ async def sign_in(request, register=False):
         body = await read_body(request, 4096)
         form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
         name, password = form.get("name", ""), form.get("password", "")
+        if register and not form.get("invite", "").strip():
+            return await request_code(request, name, password, form.get("email", ""))
         if register:
             key, shared = ("invite", client_ip(request)), (("invite-all", INVITE_LIMIT),)
             if not take_attempt(key, shared):
@@ -503,7 +591,7 @@ async def sign_in(request, register=False):
             if not hmac.compare_digest(form.get("invite", "").strip().encode(), invite_code().encode()):
                 return page("Неверный код приглашения", 403, mode)
             await accounts.load()
-            uid, _ = await accounts.register(name, password)
+            uid = await accounts.register(name, password)
             succeeded(key, shared)
         else:
             await accounts.load()
@@ -533,15 +621,21 @@ class AuthGate:
             try:
                 await load_key()
             except accounts.AccountError as exc:
-                failed = (page(exc.message, exc.status) if path in ("/chat", "/login", "/register")
+                failed = (page(exc.message, exc.status) if path in ("/chat", "/login", "/register", "/register/verify")
                           else JSONResponse({"error": exc.message}, exc.status))
                 return await failed(scope, receive, send)
         # чужой сайт не должен входить за пользователя в свой аккаунт или разлогинивать его
-        if (method == "POST" and path in ("/login", "/register", "/logout")
+        if (method == "POST" and path in ("/login", "/register", "/register/verify", "/logout")
                 and request.headers.get("sec-fetch-site") == "cross-site"):
             return await JSONResponse({"error": "Запрос с другого сайта отклонён"}, 403)(scope, receive, send)
         if path in ("/login", "/register") and method == "POST":
             return await (await sign_in(request, path == "/register"))(scope, receive, send)
+        if path == "/register/verify" and method == "POST":
+            try:
+                response = await confirm_code(request)
+            except accounts.AccountError as exc:
+                response = page(exc.message, exc.status, "up")
+            return await response(scope, receive, send)
         if path == "/register" and method == "GET":  # ссылка-приглашение: код в #, в логи не попадает
             return await page(status=200, mode="up")(scope, receive, send)
         if path == "/account" or path.startswith("/account/"):

@@ -4100,6 +4100,7 @@ async function paintAdmin() {
         line.append(el('button', { type: 'button', className: 'ui-btn', textContent: u.sandbox ? 'Отключить песочницу' : 'Включить песочницу', onclick: () => save({ id: u.id, sandbox_enabled: !u.sandbox }) }))
         card.append(plan, limit, line, ...composer(u.id, 'Отправить этому пользователю'))
       }
+      if (u.email) card.append(help('Почта: ' + u.email))
       card.append(...statLines(u))
       return card
     }))

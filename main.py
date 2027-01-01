@@ -118,7 +118,8 @@ gemini_pool = KeyPool("GEMINI_API_KEYS", "GEMINI_API_KEY")
 
 SECRET_NAMES = (b"APP_PASSWORD", b"PROXY_AUTH_TOKEN", b"SESSION_SECRET", b"GITHUB_DB_TOKEN",
                 b"GEMINI_API_KEYS", b"GEMINI_API_KEY", b"FISH_API_KEY",
-                b"OWNER_PASSWORD", b"INVITE_CODE", b"TG_API_ID", b"TG_API_HASH") + tuple(
+                b"OWNER_PASSWORD", b"INVITE_CODE", b"TG_API_ID", b"TG_API_HASH",
+                b"MAIL_SCRIPT_URL", b"MAIL_SCRIPT_KEY") + tuple(
                 f"AGG_{n.upper()}_{kind}".encode() for n in providers.PROVIDERS for kind in ("URL", "KEY"))
 SANDBOX_LEAK = False
 

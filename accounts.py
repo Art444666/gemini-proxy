@@ -34,8 +34,10 @@ OWNER_PASSWORD = os.environ.pop("OWNER_PASSWORD", "").strip()
 INVITE_ENV = os.environ.pop("INVITE_CODE", "").strip()
 FILE = pathlib.Path(os.environ["ACCOUNTS_FILE"]) if os.getenv("ACCOUNTS_FILE") else None
 NAME = re.compile(r"[\w.\-]{2,24}")
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-MIN_PASSWORD, MAX_PASSWORD, MAX_USERS = 8, 128, 20
+# без запятых и скобок: адрес уходит в письмо как есть
+EMAIL_RE = re.compile(r"[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}")
+MIN_PASSWORD, MAX_PASSWORD, MAX_USERS = 8, 128, 100
+MAX_EMAIL_USERS = 50  # регистрации по почте не занимают все места: часть остаётся приглашённым
 VERIFICATION_CODE_TTL = 15 * 60  # 15 минут
 
 USERS = {}  # id -> {"name", "hash", "ver", "email", "email_verified", "sandbox_enabled", "plan", "limit", "blocked"}
@@ -92,7 +94,7 @@ def check_name(name: str, users: dict, uid: str = None) -> str:
 
 def check_email(email: str, users: dict, uid: str = None) -> str:
     email = email.strip().lower()
-    if not EMAIL_RE.fullmatch(email):
+    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
         raise AccountError("Неверный формат почты")
     existing = find_by_email(email, users)
     if existing not in (None, uid):
@@ -204,61 +206,26 @@ async def change(mutate):
     raise AccountError("База занята, повторите", 503)
 
 
-async def register(name: str, password: str, email: str = "", invite_code: str = "") -> str:
-    """Регистрация. Возвращает (uid, verification_code) или (uid, "").
-    Если email указан и нет invite_code — создается аккаунт с email_verified=False,
-    доступ открывается после подтверждения кода.
-    Если invite_code верный — аккаунт создается сразу с верифицированной почтой."""
-    check_password(password)
-    
-    # Проверка инвайт-кода
-    has_invite = INVITE_ENV and invite_code and hmac.compare_digest(invite_code.encode(), INVITE_ENV.encode())
-    
-    if email:
-        check_email(email, USERS)
-    
-    hashed = await asyncio.to_thread(hash_password, password)
-    now = time.time()
-    
-    if has_invite:
-        # С инвайтом — сразу верифицирован
-        email_verified = bool(email)
-        verification_code = ""
-        verification_expires = 0
-    else:
-        # Без инвайта — нужна верификация почты
-        email_verified = False
-        if email:
-            verification_code = f"{secrets.randbelow(1000000):06d}"
-            verification_expires = now + VERIFICATION_CODE_TTL
-        else:
-            verification_code = ""
-            verification_expires = 0
+async def register(name: str, password: str = "", email: str = "", hashed: str = "") -> str:
+    """Создаёт аккаунт и возвращает uid.
+
+    С email — регистрация без приглашения: вызывать только после проверки кода из письма.
+    Такой аккаунт без привилегий: тариф free, песочница выключена (включает админ)."""
+    if not hashed:
+        check_password(password)
+        hashed = await asyncio.to_thread(hash_password, password)
 
     def add(users):
         clean = check_name(name, users)
-        if email:
-            check_email(email, users)
-        if len(users) >= MAX_USERS:
+        address = check_email(email, users) if email else ""
+        if len(users) >= MAX_USERS or (address and sum(bool(u.get("email")) for u in users.values()) >= MAX_EMAIL_USERS):
             raise AccountError("Достигнут лимит аккаунтов", 403)
         uid = secrets.token_hex(8)
-        users[uid] = {
-            "name": clean,
-            "hash": hashed,
-            "ver": 0,
-            "email": email,
-            "email_verified": email_verified,
-            "email_verification_code": verification_code,
-            "email_verification_expires": verification_expires,
-            "sandbox_enabled": True,  # по умолчанию включено
-            "plan": "free",
-            "limit": None,
-            "blocked": False
-        }
-        return uid, verification_code if not has_invite and email else ""
+        users[uid] = {"name": clean, "hash": hashed, "ver": 0, "email": address, "email_verified": bool(address),
+                      "sandbox_enabled": not address, "plan": "free", "limit": None, "blocked": False}
+        return uid
 
-    result = await change(add)
-    return result  # (uid, verification_code) или (uid, "")
+    return await change(add)
 
 
 async def verify_email(uid: str, code: str) -> bool:
