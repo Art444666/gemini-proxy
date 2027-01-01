@@ -4527,6 +4527,16 @@ function expandCommand(text) {
     state('listen', 'Слушаю…')
     rec.start()
   }
+  // ответ берём из базы: к концу задачи экран ещё может не успеть перезагрузить сообщения
+  async function lastReply(chat) {
+    const { messages } = await api('GET', `/chats/${chat.id}/messages?limit=30`)
+    const parts = []
+    for (const { m } of [...messages].reverse()) {
+      if (m.role === 'user') break
+      if (m.role === 'assistant' && typeof m.content === 'string') parts.unshift(m.content)
+    }
+    return plain(parts.join('\n'))
+  }
   async function answer(text, my) {
     const chat = currentChat
     if (!chat || chat.running) return setTimeout(() => my === turn && listen(), 1000)
@@ -4535,8 +4545,8 @@ function expandCommand(text) {
     await send()
     while (chat.running && my === turn) await new Promise(r => setTimeout(r, 200))
     if (my !== turn) return
-    const last = chat.messages[chat.messages.length - 1]
-    const reply = last?.role === 'assistant' && typeof last.content === 'string' ? plain(last.content) : ''
+    const reply = await lastReply(chat).catch(() => '')
+    if (my !== turn) return
     speak(reply || 'Не получилось ответить.', my)
   }
   async function speak(text, my) {
