@@ -6,6 +6,7 @@ AGG_<ИМЯ>_MODELS  (необязательно) список моделей ч
 Модели называются <имя>/<модель>.
 """
 import asyncio
+import time
 import os
 import re
 
@@ -174,9 +175,18 @@ async def stream(st: dict, provider: dict, body: dict, model: str, append_sse, e
         st["event"].set()
 
 
-async def _fetch_models(client, name: str, provider: dict) -> list:
+MODELS_TTL = 600
+MODELS_CACHE = {}  # только удачные ответы
+
+
+async def _fetch_models(client, name: str, provider: dict, fresh: bool = False) -> list:
     """Модели агрегатора; заодно запоминает их уровни размышлений."""
     ids = provider["models"]
+    key = (name, provider["url"], provider["keys"][0], tuple(ids or ()))
+    hit = MODELS_CACHE.get(key)
+    if hit and not fresh and time.monotonic() - hit[0] < MODELS_TTL:
+        return hit[1]
+    ok = False
     try:
         resp = await client.get(f"{provider['url']}/models", headers=_headers(provider["keys"][0]))
         resp.raise_for_status()
@@ -186,14 +196,18 @@ async def _fetch_models(client, name: str, provider: dict) -> list:
         LOADED.add(name)
         ids = ids or [str(m["id"]) for m in data]
         LAST[name] = ids
+        ok = True
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         print(f"[providers] {name}: список моделей не получен ({exc.__class__.__name__})")
         ids = ids or LAST.get(name, [])
-    return [{"id": f"{name}/{i}", "object": "model", "created": 0, "owned_by": name,
-             "efforts": LEVELS.get(f"{name}/{i}", [])} for i in ids]
+    result = [{"id": f"{name}/{i}", "object": "model", "created": 0, "owned_by": name,
+               "efforts": LEVELS.get(f"{name}/{i}", [])} for i in ids]
+    if ok:
+        MODELS_CACHE[key] = (time.monotonic(), result)
+    return result
 
 
-async def list_models() -> list:
+async def list_models(fresh: bool = False) -> list:
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
-        lists = await asyncio.gather(*(_fetch_models(client, n, p) for n, p in PROVIDERS.items()))
+        lists = await asyncio.gather(*(_fetch_models(client, n, p, fresh) for n, p in PROVIDERS.items()))
     return [item for items in lists for item in items]

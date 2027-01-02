@@ -6,11 +6,12 @@
 <meta name="theme-color" content="#0b0e14">
 <title>Gemini Chat</title>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://cdnjs.cloudflare.com">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" defer></script>
@@ -981,6 +982,9 @@ aside>.x-btn{display:none}
   </div>
 </div>
 
+<!-- нужны основному скрипту ниже; стоят здесь, чтобы страница рисовалась, не дожидаясь их -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>
 <script>
 const ACCOUNT = /*account*/null || { id: 'owner', name: '' }
 // у каждого аккаунта своё место в браузере; владельцу остаётся всё, что было раньше
@@ -2238,10 +2242,13 @@ async function models(attempt) {
   clearTimeout(modelsTimer)
   $('reload').classList.add('spin')
   // /healthz нужен только для песочницы и модели по умолчанию: его сбой не должен прятать список
-  const health = await fetch('/healthz').then(r => r.ok ? r.json() : {}).catch(() => ({}))
-  if ('sandbox' in health) $('sbox').hidden = !health.sandbox
+  const fresh = !!attempt && typeof attempt !== 'number'  // кнопка «обновить» обходит кеш сервера
+  const healthReady = fetch('/healthz').then(r => r.ok ? r.json() : {}).catch(() => ({})).then(health => {
+    if ('sandbox' in health) $('sbox').hidden = !health.sandbox
+    return health
+  })
   try {
-    const r = await fetch('/v1/models', { headers: auth() })
+    const r = await fetch(fresh ? '/v1/models?fresh=1' : '/v1/models', { headers: auth() })
     if (r.status === 401) { location.reload(); return }
     if (!r.ok) throw new Error('HTTP ' + r.status)
     const data = (await r.json()).data
@@ -2250,8 +2257,10 @@ async function models(attempt) {
       .filter(id => (id.includes('/') || /^(gemini|gemma)/.test(id)) && !/tts|image|embed|live|audio|robotics|computer-use|whisper|moderation|rerank/.test(id))
       .sort((a, b) => (b.startsWith('gemini') - a.startsWith('gemini')) || b.localeCompare(a, undefined, { numeric: true }))
     if (!ids.length) throw new Error('пустой список')
-    store.set('models', JSON.stringify({ ids, efforts: MODEL_EFFORTS }))
-    useModels(ids, health.default_model)
+    const health = await healthReady
+    const fallback = health.default_model || serverDefault
+    store.set('models', JSON.stringify({ ids, efforts: MODEL_EFFORTS, fallback }))
+    useModels(ids, fallback)
   } catch (error) {
     console.warn('models:', error)
     // прошлый удачный список этого устройства; выдуманную модель не подставляем
@@ -2259,7 +2268,7 @@ async function models(attempt) {
       try {
         const saved = JSON.parse(store.get('models'))
         MODEL_EFFORTS = saved.efforts || {}
-        useModels(saved.ids, health.default_model)
+        useModels(saved.ids, (await healthReady).default_model || saved.fallback)
       } catch { updatePickerTrigger() }
     }
     modelsTimer = setTimeout(models, MODEL_RETRY_MS[Math.min(n, MODEL_RETRY_MS.length - 1)], n + 1)
@@ -2977,7 +2986,7 @@ function renderPalette(q) {
   for (const m of MODELS) items.push({ icon: 'brain', title: m, hint: describe(m) || 'модель', run: () => { closePalette(); CURRENT_MODEL = m; modelPicked = true; updatePickerTrigger() } })
   for (const c of chats) items.push({ icon: 'chat', title: c.title, hint: 'чат · ' + c.messages.length + ' сообщ.', run: () => { closePalette(); open(c) } })
   items.push({ icon: 'plus', title: 'Новый чат', hint: '', run: () => { closePalette(); open() } })
-  items.push({ icon: 'refresh', title: 'Обновить модели', hint: '', run: () => { closePalette(); models() } })
+  items.push({ icon: 'refresh', title: 'Обновить модели', hint: '', run: () => { closePalette(); models(true) } })
   items.push({ icon: 'settings', title: 'Настройки', hint: 'система, температура', run: () => { closePalette(); openSettings() } })
   const filtered = q ? items.filter(it => (it.title + ' ' + it.hint).toLowerCase().includes(q)) : items
   paletteItems = filtered.slice(0, 50)
@@ -3532,6 +3541,10 @@ async function initApp() {
   const savedEffort = store.get('reasoning') || ''
   REASONING_PREF = /^[0-4]$/.test(savedEffort) ? ['', 'low', 'medium', 'high', 'ultra'][savedEffort] : savedEffort === 'auto' ? '' : savedEffort
   updatePickerTrigger()
+  try {  // прошлый список виден сразу, свежий подменит его из сети
+    const saved = JSON.parse(store.get('models'))
+    if (saved.ids.length && saved.fallback !== undefined) { MODEL_EFFORTS = saved.efforts || {}; useModels(saved.ids, saved.fallback) }
+  } catch {}
   models()
   await migrateLocalChats()
   syncNow()

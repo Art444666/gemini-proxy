@@ -1683,7 +1683,15 @@ async def complete_gemini(body: dict, candidates, requested_effort, session):
     return first_failure or last_failure or error_response("No upstream response.", 502, "api_error", "upstream_error")
 
 
-async def fetch_gemini_models(client: httpx.AsyncClient):
+MODELS_TTL = 600  # список моделей меняется редко, а заход на сайт не должен ждать Google
+GEMINI_MODELS_CACHE = {}
+
+
+async def fetch_gemini_models(client: httpx.AsyncClient, fresh: bool = False):
+    keys = tuple(gemini_pool.keys)
+    hit = GEMINI_MODELS_CACHE.get(keys)
+    if hit and not fresh and time.monotonic() - hit[0] < MODELS_TTL:
+        return hit[1]
     models = []
     for key in gemini_pool.order():
         try:
@@ -1712,8 +1720,9 @@ async def fetch_gemini_models(client: httpx.AsyncClient):
                 models.append({"id": mid, "created": 0, "owned_by": "google"})
         if models:
             break
-    if not models:
-        models = [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
+    if not models:  # сбой не запоминаем: следующий заход спросит снова
+        return hit[1] if hit else [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
+    GEMINI_MODELS_CACHE[keys] = (time.monotonic(), models)
     return models
 
 
@@ -1721,11 +1730,13 @@ async def models_handler(request: Request):
     blocked = guard(request)
     if blocked is not None:
         return blocked
+    fresh = request.query_params.get("fresh") == "1"
     if gemini_pool.keys:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            gathered = await fetch_gemini_models(client)
+            gathered, extra = await asyncio.gather(fetch_gemini_models(client, fresh), providers.list_models(fresh))
     else:
         gathered = [{"id": GEMINI_DEFAULT_MODEL, "created": 0, "owned_by": "google"}]
+        extra = await providers.list_models(fresh)
     data, seen = [], set()
     for item in gathered:
         if item["id"] in seen:
@@ -1733,7 +1744,7 @@ async def models_handler(request: Request):
         seen.add(item["id"])
         data.append({"id": item["id"], "object": "model", "created": item["created"], "owned_by": item["owned_by"],
                      "efforts": effort_levels.levels(item["id"])})
-    data += await providers.list_models()  # уровни сообщает сам агрегатор
+    data += extra  # уровни сообщает сам агрегатор
     data = models_policy.drop_paid_twins(data)
     if models_policy.limited(request.scope.get("account")):
         data = [m for m in data if models_policy.allowed(m["id"])] or [
