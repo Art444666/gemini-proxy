@@ -1164,11 +1164,15 @@ async function loadList() {
   const q = ($('chat-search').value || '').trim()
   try {
     const data = await api('GET', '/chats' + (q ? '?q=' + encodeURIComponent(q) : ''))
-    chats = data.chats.map(meta => Object.assign(chats.find(c => c.id === meta.id) || {}, meta))
+    chats = data.chats.map(meta => {
+      const old = chats.find(c => c.id === meta.id) || {}
+      // пока запрос на запуск в пути, ответ сервера мог устареть: не снимаем «отвечает»
+      return Object.assign(old, meta, old.starting ? { running: true } : {})
+    })
     if (currentChat) currentChat = chats.find(c => c.id === currentChat.id) || currentChat
     renderList()
     // задачу могли запустить с другого устройства или поток оборвался
-    if (currentChat?.running && !eventCtrl) attachEvents(currentChat)
+    if (currentChat?.running && !currentChat.starting && !eventCtrl) attachEvents(currentChat)
     return data
   } catch { return null }
 }
@@ -1408,7 +1412,7 @@ async function open(c) {
   render()
   if (c.error && !c.running) showError(c.error)
   updateSendButton(c)
-  if (c.running) attachEvents(c)
+  if (c.running && !c.starting) attachEvents(c)
 }
 
 function showError(text) {
@@ -2473,7 +2477,7 @@ async function runAgent(chat, content) {
     retry: store.get('retry') !== 'off', auto_ok: autoOk(),
     temperature: SETTINGS.temperature, top_p: SETTINGS.top_p, max_tokens: SETTINGS.max_tokens,
   }
-  chat.running = true
+  chat.running = chat.starting = true
   chat.unread = false
   chat.error = ''
   updateSendButton(chat); renderList()
@@ -2483,17 +2487,19 @@ async function runAgent(chat, content) {
   try {
     sent = await api('POST', `/chats/${chat.id}/run`, { ...payload, content })
   } catch (e) {
-    chat.running = false; updateSendButton(chat); renderList()
+    chat.running = chat.starting = false; updateSendButton(chat); renderList()
     if (chat === currentChat) { const box = el('div', { className: 'm error' }); box.textContent = e.message; $('log').append(box); scrollBottom(true) }
     return
   }
-  if (chat === currentChat && sent && typeof sent.seq === 'number') {
+  chat.starting = false
+  // сообщение уже могло нарисоваться (перезагрузка окна чата): второй раз не добавляем
+  if (chat === currentChat && typeof sent?.seq === 'number' && !$('log').querySelector(`[data-seq="${sent.seq}"]`)) {
     msgMap.set(sent.seq, { role: 'user', content })
     if (sent.seq + 1 > msgTotal) msgTotal = sent.seq + 1
     const node = buildNode(sent.seq)
-    if (node) $('log').append(node)
-    const bubble = document.getElementById('live-bubble')
-    if (!bubble) paintLive()
+    // свой вопрос ставим над «крутилкой» ответа, а не под ней
+    if (node) $('log').insertBefore(node, document.getElementById('live-bubble'))
+    paintLive()
     scrollBottom(true)
   }
   attachEvents(chat)
@@ -3541,7 +3547,7 @@ initApp().catch(err => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return
   refreshList().then(() => {
-    if (currentChat && currentChat.running && !eventCtrl) attachEvents(currentChat)
+    if (currentChat && currentChat.running && !currentChat.starting && !eventCtrl) attachEvents(currentChat)
   })
 })
 setInterval(() => { if (!document.hidden) refreshList() }, 20000)
