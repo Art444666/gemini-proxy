@@ -754,6 +754,13 @@ aside>.x-btn{display:none}
 .msg-ghost{max-width:var(--w);margin:0 auto 20px;border-radius:12px;background:linear-gradient(90deg,transparent,var(--bg-elev),transparent);opacity:.5}
 .tool-group{max-width:var(--w);margin:0 auto}
 .tool-group .tool-card,.tool-group .file-cards{margin-bottom:10px}
+/* телефон: полоска и крестик в одном ряду сверху и не уезжают при прокрутке */
+@media(max-width:700px){
+  #model-menu,#export-menu,.overlay:not(#sub-win,#msg-win) .palette{padding-top:8px!important}
+  #model-menu>.x-btn,#export-menu>.x-btn,.overlay .palette>.x-btn:not(.grip){position:sticky;top:0;flex:none;margin:-40px 8px 4px auto}
+  .overlay .ask>.x-btn:not(.grip){margin:-48px 0 0 auto}
+  #model-menu>.grip,#export-menu>.grip,.overlay .palette>.grip{flex-basis:40px;height:40px}
+}
 </style>
 </head>
 <body>
@@ -4872,12 +4879,12 @@ setInterval(() => { if (!document.hidden) paintLimit() }, 15000)
 for (const [box, target] of [['#hub .palette', 'hub'], ['#plugins .palette', 'plugins'], ['#palette-overlay>*', 'palette-overlay'], ['#model-menu', 'model-menu'], ['#export-menu', 'export-menu']]) {
   const x = el('button', { type: 'button', className: 'x-btn', title: 'Закрыть', textContent: '×' })
   x.addEventListener('click', e => { e.stopPropagation(); $(target).hidden = true })
-  document.querySelector(box)?.append(x)
+  document.querySelector(box)?.querySelector(':scope>.grip').after(x)
 }
 for (const [box, close] of [['#ask .palette', () => closeSheet()], ['aside', () => document.querySelector('aside').classList.remove('open')]]) {
   const x = el('button', { type: 'button', className: 'x-btn', title: 'Закрыть', textContent: '×' })
   x.addEventListener('click', e => { e.stopPropagation(); close() })
-  document.querySelector(box)?.append(x)
+  document.querySelector(box)?.querySelector(':scope>.grip').after(x)
 }
 </script>
 </body>
