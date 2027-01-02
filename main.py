@@ -164,6 +164,22 @@ def secrets_visible() -> bool:
     return any(name in SECRET_NAMES and value for name, _, value in (e.partition(b"=") for e in seen.split(b"\0")))
 
 
+async def keepalive(url: str, every: int):
+    """Бесплатный Render усыпляет сервис после 15 минут без входящих запросов: стучимся к себе по внешнему адресу."""
+    await asyncio.sleep(min(30, every))
+    ok = None
+    async with httpx.AsyncClient(timeout=30) as client:
+        while True:
+            try:
+                good = (await client.get(url.rstrip("/") + "/healthz")).status_code == 200
+            except httpx.HTTPError:
+                good = False
+            if good != ok:  # в лог только смена состояния
+                ok = good
+                print(f"[keepalive] {'ok, сервер не заснёт' if good else 'сервер не отвечает сам себе'}", flush=True)
+            await asyncio.sleep(every)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global SANDBOX_LEAK
@@ -179,7 +195,11 @@ async def lifespan(app: FastAPI):
     agent.start_janitor()
     if agent.AUTO_RESUME:
         asyncio.create_task(agent.resume_runs())  # прерванные рестартом задачи продолжаются сами
+    url, every = os.getenv("RENDER_EXTERNAL_URL", ""), int(os.getenv("KEEPALIVE_SECONDS", "") or 600)
+    pinger = asyncio.create_task(keepalive(url, every)) if url and every > 0 else None
     yield
+    if pinger:
+        pinger.cancel()
     check.cancel()
     agent.stop_janitor()
     await agent.shutdown()
