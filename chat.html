@@ -757,6 +757,24 @@ aside>.x-btn{display:none}
 .msg-ghost{max-width:var(--w);margin:0 auto 20px;border-radius:12px;background:linear-gradient(90deg,transparent,var(--bg-elev),transparent);opacity:.5}
 .tool-group{max-width:var(--w);margin:0 auto}
 .tool-group .tool-card,.tool-group .file-cards{margin-bottom:10px}
+/* рамка работы: соседние шаги склеиваются в один блок, сами узлы остаются в #log */
+.work-head{max-width:var(--w,780px);margin:0 auto 6px;display:flex;align-items:center;gap:10px;width:100%;padding:4px 2px;background:none;border:0;color:var(--text-mute);font:14px var(--font-ui);cursor:pointer;text-align:left}
+.work-head:hover{color:var(--text)}
+.work-head svg{color:var(--accent)}
+.work-head time{color:var(--text)}
+.work-head::after{content:'';width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.work-head[aria-expanded="true"]::after{transform:rotate(45deg)}
+#log>.work{box-sizing:border-box;width:100%;max-width:var(--w,780px);margin:0 auto;padding:0;background:var(--bg-elev);border:solid var(--border);border-width:0 1px 1px;border-radius:0}
+#log>.work-first{border-top-width:1px;border-radius:12px 12px 0 0}
+#log>.work-last{border-radius:0 0 12px 12px;margin-bottom:16px}
+#log>.work-first.work-last{border-radius:12px}
+#log>.work-hidden{display:none}
+#log>.work .tool-card{margin:0;border:0;border-radius:0;background:none}
+#log>.work .tool-card.error{background:color-mix(in srgb,var(--error) 8%,transparent)}
+#log>.work.tool-running,#log>.work.tool-call-preview{padding:8px 12px}
+#log>.work details.thinking{margin:0;border:0;padding:8px 12px}
+#log>.work .content,#log>.work .usage-info,#log>.work .dots,#log>.work .retry-banner{margin:0;padding:8px 12px}
+#log>.work .m-actions{display:none}
 /* телефон: полоска и крестик в одном ряду сверху и не уезжают при прокрутке */
 @media(max-width:700px){
   #model-menu,#export-menu,.overlay:not(#sub-win,#msg-win) .palette{padding-top:8px!important}
@@ -1587,6 +1605,65 @@ $('log').addEventListener('scroll', () => {
 
 let renderedChat = null
 
+const workOpen = new Map()
+function isWork(node) {
+  if (node.classList.contains('tool-running') || node.classList.contains('tool-call-preview')) return true
+  if (node.id === 'live-bubble') return !liveRun?.content && !!node.previousElementSibling?.classList.contains('work')
+  if (node.dataset.seq === undefined) return node.matches('details.tool-card')
+  const m = msgMap.get(Number(node.dataset.seq))
+  if (!m || m.compact || m.resume) return false
+  if (m.role === 'tool') return !(m.name === 'send_file' && m.files?.length)
+  return m.role === 'assistant' && !!m.tool_calls?.length
+}
+
+function workTime(ms) {
+  const s = Math.round(ms / 1000)
+  return s < 60 ? s + ' с' : Math.floor(s / 60) + ' мин ' + s % 60 + ' с'
+}
+
+function frameWork() {
+  const log = $('log')
+  log.querySelectorAll(':scope>.work-head').forEach(n => n.remove())
+  const groups = []
+  let group = null
+  for (const node of [...log.children]) {
+    node.classList.remove('work', 'work-first', 'work-last', 'work-hidden')
+    // карточки отправленных файлов не разрывают рамку: они уходят под неё
+    if (!isWork(node)) {
+      if (!node.querySelector(':scope>.file-cards')) group = null
+      continue
+    }
+    node.classList.add('work')
+    if (!group) groups.push(group = [])
+    group.push(node)
+  }
+  for (const nodes of groups) {
+    const key = currentChat?.id + ':' + (nodes[0].dataset.seq ?? 'live')
+    const running = !!currentChat?.running && nodes === groups[groups.length - 1]
+    const open = workOpen.get(key) ?? running
+    let ms = 0, count = 0
+    for (const node of nodes) {
+      const m = msgMap.get(Number(node.dataset.seq))
+      if (!m) continue
+      ms += m.role === 'tool' ? m.ms || 0 : m.reasoningMs || 0
+      if (m.role === 'tool') count++
+    }
+    const head = el('button', { type: 'button', className: 'work-head' })
+    head.setAttribute('aria-expanded', String(open))
+    head.append(ico('terminal'), running ? 'Выполнение команды' : 'Выполнено команд: ' + count)
+    if (ms) head.append(el('time', { textContent: workTime(ms) }))
+    head.onclick = () => { workOpen.set(key, !open); frameWork() }
+    nodes[0].before(head)
+    nodes[0].classList.add('work-first')
+    nodes[nodes.length - 1].classList.add('work-last')
+    if (!open) nodes.forEach(n => n.classList.add('work-hidden'))
+  }
+  workWatch?.takeRecords()
+}
+let workWatch = null
+workWatch = new MutationObserver(frameWork)
+workWatch.observe($('log'), { childList: true })
+
 function render() {
   const log = $('log')
   const same = renderedChat === currentChat
@@ -1901,6 +1978,8 @@ function paintLive() {
     if (!c) slots.text.append(c = el('div', { className: 'content' }))
     paintBasic(c, 'assistant', live.content)
   }
+  // пошёл текст ответа — пузырь выходит из рамки (и наоборот)
+  if (box.classList.contains('work') === !!live.content) frameWork()
   scrollBottom()
 }
 
