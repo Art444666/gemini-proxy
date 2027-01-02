@@ -9,6 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://cdnjs.cloudflare.com">
 <link rel="preconnect" href="https://cdn.jsdelivr.net">
+<link rel="preload" as="script" href="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js">
+<link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js">
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap">
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
@@ -986,6 +988,7 @@ aside>.x-btn{display:none}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.18/dist/purify.min.js"></script>
 <script>
+const BOOT = /*boot*/null  // чаты, вложенные сервером прямо в страницу
 const ACCOUNT = /*account*/null || { id: 'owner', name: '' }
 // у каждого аккаунта своё место в браузере; владельцу остаётся всё, что было раньше
 const PREFIX = ACCOUNT.id === 'owner' ? '' : 'u:' + ACCOUNT.id + ':'
@@ -1125,6 +1128,7 @@ const SLASH_COMMANDS = [
 ]
 
 let chats = [], currentChat = null
+let bootWindow = null
 let MODELS = [], CURRENT_MODEL = '', REASONING_PREF = ''
 let SETTINGS = { system: '', temperature: null, top_p: null, max_tokens: null }
 const shown = new WeakSet()
@@ -1435,7 +1439,9 @@ function showError(text) {
 
 async function loadWindow(chat, limit = PAGE_SIZE) {
   try {
-    const data = await api('GET', `/chats/${chat.id}/messages?limit=${limit}`)
+    const ready = bootWindow?.id === chat.id ? bootWindow : null
+    bootWindow = null  // годится только для первого показа
+    const data = ready || await api('GET', `/chats/${chat.id}/messages?limit=${limit}`)
     if (chat !== currentChat) return
     msgMap.clear()
     msgTotal = data.total
@@ -3546,12 +3552,21 @@ async function initApp() {
     if (saved.ids.length && saved.fallback !== undefined) { MODEL_EFFORTS = saved.efforts || {}; useModels(saved.ids, saved.fallback) }
   } catch {}
   models()
+  const booted = !!BOOT && !store.get('chats')  // старые чаты из браузера сначала переносятся
+  if (booted) {
+    chats = BOOT.chats
+    if (BOOT.messages) bootWindow = BOOT
+    open(chats.find(c => c.id === BOOT.id))
+    // подсветка и формулы грузятся после разметки: дорисуем, когда приедут
+    if (!window.hljs) addEventListener('DOMContentLoaded', () => { if (currentChat) render() }, { once: true })
+  }
   await migrateLocalChats()
   syncNow()
   const list = await refreshList()
   // копия чатов после переноса больше не нужна: они в базе сервера
   if (list?.durable) { store.del('chats_backup'); store.del('deleted') }
-  if (!chats.length) open()
+  if (booted && currentChat) {}  // уже открыт из данных страницы
+  else if (!chats.length) open()
   else {
     const running = chats.find(c => c.running)
     open(running || chats[0])

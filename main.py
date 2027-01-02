@@ -1348,7 +1348,7 @@ async def sandbox_file(request: Request):
     return JSONResponse({"name": name, "size": len(data), "url": f"/files/download/{fid}", "mime": mime})
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=8)  # в странице теперь лежат чаты, много копий не держим
 def packed_page(page: bytes):
     """300 КБ страницы сжимаются один раз на аккаунт; повторный заход получает 304."""
     return 'W/"' + hashlib.sha256(page).hexdigest()[:24] + '"', gzip.compress(page, 6)
@@ -1361,6 +1361,11 @@ async def chat_page(request: Request):
     if uid:  # страница знает аккаунт сразу: от него зависит, какое локальное хранилище читать
         account = json.dumps({"id": uid, "name": accounts.USERS[uid]["name"]}).replace("<", "\\u003c")
         page = page.replace(b"/*account*/null", account.encode(), 1)
+        if request.scope.get("app_session"):  # только после входа по паролю, как и /chats
+            data = await chat_store.boot(uid)
+            if data:  # «<» экранируется: текст из чата не должен закрыть <script>
+                text = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+                page = page.replace(b"/*boot*/null", text.encode("utf-8", "replace"), 1)
     etag, packed = packed_page(page)
     zipped = "gzip" in request.headers.get("accept-encoding", "")
     headers = {"ETag": etag, "Vary": "Accept-Encoding"}

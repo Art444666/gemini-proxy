@@ -676,7 +676,7 @@ class AuthGate:
                 extra = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin")]
                 if path == "/chat":
                     extra += [(b"strict-transport-security", b"max-age=31536000"),
-                              (b"x-frame-options", b"DENY"), (b"cache-control", b"private, no-cache")]
+                              (b"x-frame-options", b"DENY"), (b"cache-control", b"private, no-store")]
                 if path.startswith("/files/"):
                     extra += [(b"content-security-policy", b"sandbox")]
                 message["headers"] = list(message.get("headers", [])) + extra

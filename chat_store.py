@@ -354,6 +354,42 @@ async def page(uid, cid, end=None, limit=PAGE_DEFAULT) -> dict:
             "messages": [{"seq": start + i, "m": messages[start + i]} for i in range(end - start)]}
 
 
+BOOT_LIMIT = 400_000  # байт сообщений, которые не жалко положить прямо в страницу
+_BOOTING = set()      # ссылки на задачи, не уложившиеся в срок: они дочитывают чат в память
+
+
+async def boot(uid, limit=PAGE_DEFAULT, wait=1.2):
+    """Список чатов и хвост открываемого: интерфейс рисуется сразу, без двух запросов после загрузки.
+
+    None — не успели или база недоступна: тогда страница запросит всё сама, как раньше."""
+    async def collect():
+        index = await load_index(uid)
+        items = [{"id": cid, **meta, "running": f"{uid}:{cid}" in RUNNING}
+                 for cid, meta in index["chats"].items()]
+        if not items:
+            return None
+        items.sort(key=lambda m: (not m.get("pinned"), -m.get("updated", 0)))
+        current = next((m for m in items if m["running"]), items[0])
+        data = {"chats": items, "durable": bool(sync_store.TOKEN), "id": current["id"]}
+        window = await page(uid, current["id"], None, limit)
+        if len(json.dumps(window, ensure_ascii=False).encode()) <= BOOT_LIMIT:
+            data.update(window)
+        return data
+
+    def finish(task):
+        _BOOTING.discard(task)
+        if not task.cancelled() and task.exception():
+            print("[chats] чаты для страницы:", task.exception().__class__.__name__, flush=True)
+
+    task = asyncio.create_task(collect())
+    _BOOTING.add(task)
+    task.add_done_callback(finish)
+    done, _ = await asyncio.wait({task}, timeout=wait)
+    if not done or task.exception():
+        return None
+    return task.result()
+
+
 async def _fork(uid, cid, chat) -> dict:
     index = await load_index(uid)
     if len(index["chats"]) >= MAX_CHATS:
